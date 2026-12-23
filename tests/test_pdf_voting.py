@@ -9,6 +9,7 @@ from municipal_tracker.scrapers.pdf_voting import (
     parse_slovak_voting_pdfs,
     parse_vote_table_pdf,
 )
+from municipal_tracker.scrapers.presov import parse_mark_table_pdf
 from municipal_tracker.scrapers.trnava import parse_grid_pdf
 
 REGULAR, BOLD = pymupdf.Font("helv"), pymupdf.Font("hebo")
@@ -325,3 +326,44 @@ def test_trnava_grid_pdf() -> None:
         "Uhlík Ján": "NEHLASOVAL",
     }
     assert warnings == ["Vote trnava-1-1: parsed 1 x Zdržal sa, document states 2"]
+
+
+def test_presov_mark_table_pdf() -> None:
+    marks = {"Lukáš Anderko": 394, "Peter Šulík": 432, "Rudolf Voit": 470, "Zuzana Tkáčová": 509}
+    page = [
+        (71, 75, "Číslo hlasovania: 2 k návrhu na zriadenie", True),
+        (71, 88, "Mandátovej komisie", True),
+        (73, 125, "P. č.", True),
+        (105, 145, "Mgr. Eva Lipková", False),  # no mark at all
+    ]
+    for i, (name, x) in enumerate(marks.items(), start=1):
+        y = 145 + 21 * i
+        page += [(105, y, name, False), (358, y - 3, "X", False), (x, y - 3, "X", False)]
+    page += [(105, 271, "Ing. Artúr Benes", False), (358, 268, "X", False)]
+    (vote,), warnings = parse_mark_table_pdf(make_pdf(page), session_id="s", voting_pdf_url="u")
+    assert vote.title == "k návrhu na zriadenie Mandátovej komisie"
+    assert ballots(vote) == {
+        "Mgr. Eva Lipková": "NEPRITOMNY",
+        "Lukáš Anderko": "ZA",
+        "Peter Šulík": "PROTI",
+        "Rudolf Voit": "ZDRZAL_SA",
+        "Zuzana Tkáčová": "NEHLASOVAL",
+    }
+    assert warnings == ["Vote presov-s-2: unclear ballot of Ing. Artúr Benes"]
+
+
+def test_presov_scan_accepts_only_known_councilors() -> None:
+    page = [(68, 56, "Číslo hlasovania: 1", True), (70, 113, "P n č.", True)]
+    for y, name in ((149, "Mgr. Eva Lipkavá"), (170, "RudolfVoit"), (191, "Jozef Cudzí")):
+        page += [(102, y, name, False), (356, y, "X", False), (391, y, "X", False)]
+    doc = pymupdf.open(stream=make_pdf(page), filetype="pdf")
+    pixmap = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 2, 2))
+    doc[0].insert_image(pymupdf.Rect(0, 0, 5, 5), pixmap=pixmap)
+    (vote,), warnings = parse_mark_table_pdf(
+        doc.tobytes(),
+        session_id="s",
+        voting_pdf_url="u",
+        known_names=["Mgr. Eva Lipková", "Rudolf Voit"],
+    )
+    assert ballots(vote) == {"Mgr. Eva Lipková": "ZA", "Rudolf Voit": "ZA"}
+    assert warnings == ["Vote presov-s-1: unknown councilor Jozef Cudzí"]

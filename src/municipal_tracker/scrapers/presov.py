@@ -1,16 +1,26 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
+from difflib import get_close_matches
 from urllib.parse import quote
 
 import httpx
+import pymupdf
 
-from ..models import RawSession, RawVote
+from ..models import CouncilorVote, RawSession, RawVote, VoteStatus
+from ..processing import TITLES_RE, strip_diacritics
 from .base import BaseScraper, SessionStub
-from .pdf_voting import parse_slovak_voting_pdfs
+from .pdf_voting import (
+    backfill_absent_councilors,
+    is_valid_person_name,
+    parse_slovak_voting_pdfs,
+)
 from .ttsk import parse_iso_date, parse_session_detail_tree, parse_vote_records
 
 logger = logging.getLogger(__name__)
@@ -21,6 +31,110 @@ PORTAL_BASE = "https://presov.digitalnemesto.sk/zastupitelstvo/#mesto-presov/sk/
 ORG_HASH = "mesto-presov"
 
 _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
+
+
+_MARK_VOTE_RE = re.compile(r"^Číslo\s+hlasovania\s*:\s*(\d+)\s*(.*)", re.I)
+# Distance of the ballot columns from the "Prez." column, in points
+_MARK_COLUMNS: tuple[tuple[float, VoteStatus, str], ...] = (
+    (36.0, "ZA", "Za"),
+    (74.0, "PROTI", "Proti"),
+    (112.0, "ZDRZAL_SA", "Zdržal sa"),
+    (151.0, "NEHLASOVAL", "Nehlasoval"),
+)
+
+
+def _compact(name: str) -> str:
+    return re.sub(r"[^a-z]", "", strip_diacritics(TITLES_RE.sub(" ", name)).casefold())
+
+
+def parse_mark_table_pdf(
+    pdf_bytes: bytes,
+    *,
+    session_id: str,
+    voting_pdf_url: str,
+    known_names: Iterable[str] = (),
+    jurisdiction_slug: str = "presov",
+) -> tuple[list[RawVote], list[str]]:
+    """Parse inaugural sessions: a row per councilor with an X under "Prez." and the ballot.
+
+    Columns are found by distance from the "Prez." mark, because the 2022 file is a scan whose
+    embedded text layer has an unreadable table header. That layer also misreads names, so on
+    scanned pages only councilors in `known_names` are accepted.
+    """
+    known = {_compact(name): name for name in known_names}
+    votes: list[RawVote] = []
+    warnings: list[str] = []
+    title: list[str] = []
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for page_no, page in enumerate(doc, start=1):
+            scanned = bool(page.get_images())
+            cells = [
+                (line["bbox"], " ".join("".join(s["text"] for s in line["spans"]).split()))
+                for block in page.get_text("dict")["blocks"]
+                for line in block.get("lines", [])
+            ]
+            cells = [(box, text) for box, text in cells if text]
+            marks = [box for box, text in cells if text == "X"]
+            in_title = False
+            for box, text in cells:
+                if m := _MARK_VOTE_RE.match(text):
+                    number = int(m[1])
+                    title = [m[2]] if m[2] else []
+                    in_title = True
+                    votes.append(
+                        RawVote(
+                            vote_id=f"{jurisdiction_slug}-{session_id}-{number}",
+                            vote_number=number,
+                            title="",
+                            result=None,
+                            source_url=f"{voting_pdf_url}#page={page_no}",
+                        )
+                    )
+                    continue
+                if in_title:
+                    if (
+                        re.match(r"^P\.?\s*(?:č|n)", text)
+                        or text == "Meno a priezvisko poslanca MsZ"
+                    ):
+                        in_title = False
+                    elif not scanned or (text.count(" ") >= 3 and box[0] < 75):
+                        title.append(text)
+                        continue
+                    votes[-1] = replace(
+                        votes[-1],
+                        title=re.sub(r"^Bod programu:\s*", "", " ".join(title))
+                        or f"Hlasovanie č. {votes[-1].vote_number}",
+                    )
+                    continue
+                if not votes or not 95 <= box[0] <= 125:
+                    continue
+                name = text
+                if scanned:
+                    match = get_close_matches(_compact(text), known, n=1, cutoff=0.85)
+                    if match:
+                        name = known[match[0]]
+                    elif is_valid_person_name(text):
+                        warnings.append(f"Vote {votes[-1].vote_id}: unknown councilor {text}")
+                        continue
+                if not is_valid_person_name(name):
+                    continue
+                row = sorted(mark[0] for mark in marks if abs(mark[1] - box[1]) < 9.0)
+                if not row:
+                    votes[-1].records.append(CouncilorVote(name, "NEPRITOMNY", "Neprítomný"))
+                    continue
+                ballots = [
+                    (status, label)
+                    for x in row[1:]
+                    for offset, status, label in _MARK_COLUMNS
+                    if abs(x - row[0] - offset) < 15.0
+                ]
+                if len(ballots) != 1:
+                    warnings.append(f"Vote {votes[-1].vote_id}: unclear ballot of {name}")
+                    continue
+                votes[-1].records.append(CouncilorVote(name, *ballots[0]))
+    votes = [vote for vote in votes if vote.records]
+    unclear = {vote.vote_id for vote in votes if any(vote.vote_id in w for w in warnings)}
+    return backfill_absent_councilors(votes, skip_vote_ids=unclear), warnings
 
 
 class PresovScraper(BaseScraper):
@@ -41,6 +155,15 @@ class PresovScraper(BaseScraper):
         )
         resp.raise_for_status()
         return resp.json()
+
+    def _cached_names(self, term_id: str) -> set[str]:
+        """Return councilor names recorded in cached sessions of a term."""
+        names: set[str] = set()
+        for path in self.sessions_dir.glob("*.json"):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data["term_id"] == term_id:
+                names |= {r["councilor_name"] for v in data["votes"] for r in v["records"]}
+        return names
 
     def _fetch_terms(self, client: httpx.Client) -> list[dict[str, str]]:
         data = self._get_json(client, f"GetOSamVolebneObdobia/{ORG_HASH}")
@@ -185,6 +308,16 @@ class PresovScraper(BaseScraper):
                 session_id=stub.session_id,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
+            if not votes and len(documents) == 1:
+                url, content = documents[0]
+                marked, mark_warnings = parse_mark_table_pdf(
+                    content,
+                    session_id=stub.session_id,
+                    voting_pdf_url=url,
+                    known_names=self._cached_names(term_id),
+                )
+                if marked:
+                    votes, warnings = marked, mark_warnings
 
         m_num = _SESSION_NUM_RE.match(stub.title)
         return RawSession(
