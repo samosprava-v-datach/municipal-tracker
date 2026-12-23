@@ -6,7 +6,7 @@
     <title>Samospráva Dochádzka: účasť poslancov miest a krajov</title>
     <meta
       name="description"
-      content="Zistite, ako často sa poslanci vášho mesta alebo kraja zúčastňujú hlasovaní a ako hlasujú. Každé číslo vychádza z oficiálnych záznamov."
+      content="Koľko hlasovaní vynechali poslanci vášho mesta alebo kraja a ako hlasovali. Pri každom hlasovaní je odkaz na oficiálny záznam."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -32,10 +32,10 @@
       <div id="homeView" hidden>
         <section class="band">
           <div class="container home-intro">
-            <h1>Chodia vaši poslanci hlasovať?</h1>
+            <h1>Kto chodí hlasovať a kto chýba</h1>
             <p class="lead">
-              Vyberte si mesto alebo kraj. Uvidíte, kto sa hlasovaní zúčastňuje, kto chýba a ako
-              jednotliví poslanci hlasujú.
+              Vyberte si svoje mesto alebo kraj. Pri každom poslancovi nájdete, koľko hlasovaní
+              vynechal a ako hlasoval pri ostatných.
             </p>
           </div>
         </section>
@@ -114,15 +114,15 @@
               </label>
             </div>
             <details class="settings">
-              <summary>Ako sa účasť počíta</summary>
+              <summary>Ako účasť rátame</summary>
               <div class="settings-body">
                 <label class="check">
                   <input type="checkbox" id="absenceCheck" />
-                  <span>Za neúčasť považovať aj to, keď bol poslanec v sále, ale nehlasoval</span>
+                  <span>Rátať ako neúčasť aj to, keď bol poslanec v sále a nehlasoval</span>
                 </label>
                 <label class="check">
                   <input type="checkbox" id="windowCheck" />
-                  <span>Počítať iba posledných 180 dní obdobia</span>
+                  <span>Rátať len posledných 180 dní obdobia</span>
                 </label>
               </div>
             </details>
@@ -136,7 +136,7 @@
 
             <div id="groupSection">
               <h2 id="groupHeading"></h2>
-              <p class="muted">Kliknutím zobrazíte iba poslancov z danej skupiny.</p>
+              <p class="muted">Kliknite na skupinu a v zozname ostanú len jej poslanci.</p>
               <ul class="bar-list" id="groupList"></ul>
             </div>
 
@@ -198,7 +198,7 @@
 
           <section role="tabpanel" id="panel-zasadnutia" aria-labelledby="tab-zasadnutia" hidden>
             <h2>Účasť na jednotlivých zasadnutiach</h2>
-            <p class="muted">Každý stĺpec je jedno zasadnutie. Čím vyšší stĺpec, tým viac poslancov hlasovalo.</p>
+            <p class="muted">Jeden stĺpec je jedno zasadnutie, jeho výška je účasť poslancov.</p>
             <div id="trendChart"></div>
             <h2>Zoznam zasadnutí</h2>
             <ul class="row-list" id="sessionsList"></ul>
@@ -206,7 +206,7 @@
           </section>
 
           <section role="tabpanel" id="panel-porovnanie" aria-labelledby="tab-porovnanie" hidden>
-            <h2>Ako sú na tom ostatní</h2>
+            <h2>Ako sú na tom ostatné mestá a kraje</h2>
             <p class="muted" id="compareNote"></p>
             <ul class="bar-list" id="compareList"></ul>
           </section>
@@ -217,39 +217,37 @@
         <h2>Ako čítať čísla</h2>
         <dl>
           <div>
-            <dt>Čo je účasť</dt>
+            <dt>Účasť</dt>
             <dd>
-              Podiel hlasovaní, na ktorých sa poslanec zúčastnil. Účasť 80 % znamená 80 zo 100
-              hlasovaní. Vychádza z hlasovaní, nie z prezenčnej listiny, takže sa prejaví aj skorší
-              odchod zo zasadnutia.
+              Poslanec s účasťou 80 % sa zapojil do 80 zo 100 hlasovaní. Prezenčné listiny
+              nepoužívame. Kto príde a po hodine odíde, má preto účasť nižšiu.
             </dd>
           </div>
           <div>
-            <dt>Čo znamená „nehlasoval“</dt>
+            <dt>Nehlasoval</dt>
             <dd>
-              Poslanec bol v sále, ale nestlačil žiadne tlačidlo. Bežne to počítame ako neúčasť.
-              Zmeniť to môžete v časti „Ako sa účasť počíta“.
+              Podľa záznamu bol poslanec v sále, ale svoj hlas neodovzdal. Rátame to ako neúčasť.
+              Ak s tým nesúhlasíte, vypnite si to v časti „Ako účasť rátame“.
             </dd>
           </div>
           <div>
-            <dt>Kto je „typický poslanec“</dt>
+            <dt>Typický poslanec</dt>
             <dd>
-              Poslanec presne v strede poradia. Polovica má účasť vyššiu, polovica nižšiu.
-              V štatistike sa táto hodnota volá medián.
+              Keď poslancov zoradíme podľa účasti, je to ten v strede. Štatistici tomu hovoria
+              medián.
             </dd>
           </div>
           <div>
-            <dt>Čo z čísel nevyčítate</dt>
+            <dt>Prečo poslanec chýbal</dt>
             <dd>
-              Dôvod neúčasti. Poslanec mohol byť chorý, na pracovnej ceste alebo sa vzdať hlasovania
-              pre konflikt záujmov.
+              Dôvod tu nenájdete. Mohol byť chorý, alebo nehlasoval pre konflikt záujmov.
             </dd>
           </div>
           <div>
             <dt>Odkiaľ sú údaje</dt>
             <dd>
-              Z oficiálnych záznamov miest a krajov. Pri každom hlasovaní je odkaz na pôvodný záznam.
-              Projekt je inšpirovaný stránkou
+              Zo záznamov, ktoré mestá a kraje zverejňujú na svojich stránkach. Pri každom hlasovaní
+              si môžete otvoriť originál. Inšpirovala nás
               <a href="https://github.com/zltastopa/nrsr-dochadzka" target="_blank" rel="noopener"
                 >NRSR Dochádzka od Žltej stopy</a
               >.

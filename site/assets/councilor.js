@@ -105,7 +105,7 @@ function renderOverview(votes) {
   $("medianNote").textContent =
     typical === null
       ? ""
-      : `Čiarka označuje typického poslanca tohto zastupiteľstva: ${formatPct(typical)}.`;
+      : `Zvislá čiarka je typický poslanec tohto zastupiteľstva (${formatPct(typical)}).`;
 
   $("splitBar").innerHTML = STATUSES.map(
     (s) => `<span class="status-bg-${s}" style="flex-grow:${st.counts[s]}"></span>`,
@@ -124,9 +124,7 @@ function renderOverview(votes) {
     dates[0] === dates.at(-1)
       ? formatSkDate(dates[0])
       : `${formatSkDate(dates[0])} až ${formatSkDate(dates.at(-1))}`;
-  $("rangeNote").textContent = `Neúčasť pri ${formatInt(st.absences)} ${outOf(st.total)} ${
-    st.total === 1 ? "hlasovania" : "hlasovaní"
-  } (${range}).`;
+  $("rangeNote").textContent = `Vynechané hlasovania: ${formatInt(st.absences)} ${outOf(st.total)} (${range})`;
 }
 
 function renderSessions(votes) {
@@ -156,9 +154,7 @@ function renderSessions(votes) {
       return `<li><button type="button" class="bar-row" data-session="${escapeHtml(key)}">${barRow({
         name: `${formatSkDate(list[0].session_date)}, ${list[0].session_title}`,
         note: st.absences
-          ? `Neúčasť pri ${formatInt(st.absences)} ${outOf(st.total)} ${
-              st.total === 1 ? "hlasovania" : "hlasovaní"
-            }`
+          ? `Vynechané hlasovania: ${formatInt(st.absences)} ${outOf(st.total)}`
           : "Účasť na všetkých hlasovaniach",
         rate: st.rate,
       })}</button></li>`;
@@ -171,13 +167,13 @@ function renderAlignment() {
   const enough = Boolean(align?.contested_votes_total);
   $("alignment").hidden = !enough;
   $("alignmentNote").textContent = enough
-    ? `Porovnávame ${plural(
+    ? `Porovnali sme ${plural(
         align.contested_votes_total,
         "hlasovanie",
         "hlasovania",
         "hlasovaní",
-      )} z celého obdobia, pri ktorých sa poslanci nezhodli. Percento ukazuje, ako často dvaja poslanci hlasovali rovnako.`
-    : "V tomto období poslanci nemali dosť hlasovaní, pri ktorých by sa nezhodli.";
+      )} z celého obdobia, pri ktorých sa poslanci nezhodli. Pri každom mene je, v koľkých percentách prípadov hlasovali rovnako.`
+    : "Z tohto obdobia nemáme hlasovania, pri ktorých by sa poslanci nezhodli.";
   if (!enough) return;
 
   const list = (peers) =>
@@ -199,7 +195,7 @@ function renderAlignment() {
           band: "neutral",
         })}</a></li>`;
       })
-      .join("") || `<li class="muted">Nedostatok spoločných hlasovaní na porovnanie.</li>`;
+      .join("") || `<li class="muted">Spoločných hlasovaní je na porovnanie málo.</li>`;
   $("alliesList").innerHTML = list(align.allies);
   $("opponentsList").innerHTML = list(align.opponents);
 }
@@ -219,7 +215,7 @@ function renderVotes() {
   const votes = filteredVotes();
   $("votesCount").textContent = votes.length
     ? plural(votes.length, "hlasovanie", "hlasovania", "hlasovaní")
-    : "Tomuto výberu nezodpovedá žiadne hlasovanie.";
+    : "Nič sme nenašli. Skúste zrušiť filtre.";
   $("clearFilters").hidden = state.status === "all" && state.session === "all" && !state.search;
   $("statusFilter").value = state.status;
   for (const btn of $("statusCounts").children) {
@@ -294,8 +290,8 @@ async function loadTerm() {
     $("profileContent").hidden = true;
     $("rangeNote").textContent = "";
     showError(
-      `Za obdobie ${formatTerm(state.termId)} sa záznamy tohto poslanca nepodarilo načítať. ` +
-        "Možno vtedy nebol poslancom. Vyberte iné volebné obdobie alebo sa vráťte na zoznam poslancov.",
+      `Záznamy tohto poslanca z obdobia ${formatTerm(state.termId)} sa nepodarilo načítať. ` +
+        "Možno vtedy poslancom nebol. Skúste iné volebné obdobie.",
     );
   }
 }
@@ -395,14 +391,14 @@ async function init() {
   selectTab(getParam("tab"));
   if (!state.councilorKey) {
     $("councilorName").textContent = "Profil poslanca";
-    showError("Odkaz neobsahuje meno poslanca. Vráťte sa na zoznam a vyberte poslanca.");
+    showError("Z odkazu nevieme, o ktorého poslanca ide. Vyberte si ho v zozname.");
     return;
   }
   try {
     state.manifest = await fetchJson(`${DATA_ROOT}/${state.city}/manifest.json`);
   } catch {
     $("councilorName").textContent = "Profil poslanca";
-    showError("Údaje sa nepodarilo načítať. Vráťte sa na zoznam a vyberte poslanca znova.");
+    showError("Údaje sa nepodarilo načítať. Skúste poslanca znova otvoriť zo zoznamu.");
     return;
   }
   const { terms, default_term_id: defaultTerm } = state.manifest;

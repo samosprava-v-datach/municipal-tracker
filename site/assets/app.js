@@ -17,7 +17,6 @@ import {
   groupName,
   median,
   normalizeText,
-  outOf,
   placeName,
   plural,
   setParam,
@@ -82,7 +81,7 @@ function placesNote() {
   const terms = [
     ...new Set(state.jurisdictions.filter((j) => j.has_data).map((j) => j.summary.compare_term_id)),
   ];
-  return `Percentá ukazujú účasť typického poslanca na hlasovaniach v období ${terms
+  return `V zozname je účasť typického poslanca v období ${terms
     .map(formatTerm)
     .join(", ")}.`;
 }
@@ -97,7 +96,7 @@ function renderHome() {
 
 function renderComparison() {
   const rate = (j) => j.summary.median_participation;
-  $("compareNote").textContent = `${placesNote()} Zoradené od najvyššej účasti.`;
+  $("compareNote").textContent = `${placesNote()} Najvyššia je hore.`;
   $("compareList").innerHTML = state.jurisdictions
     .filter((j) => j.has_data)
     .sort((a, b) => rate(b) - rate(a))
@@ -170,18 +169,18 @@ function renderTermNotice() {
   const button = (term, label) =>
     `<button type="button" class="button" data-term="${escapeHtml(term)}">${escapeHtml(label)}</button>`;
   if (state.sessions.length < MIN_SESSIONS && compareTerm !== state.termId) {
-    el.innerHTML = `<p>Za toto obdobie máme zatiaľ iba ${plural(
+    el.innerHTML = `<p>Z tohto obdobia máme zatiaľ len ${plural(
       state.sessions.length,
       "zasadnutie",
       "zasadnutia",
       "zasadnutí",
-    )}. O dlhodobej účasti to veľa nepovie.</p>${button(
+    )}. Stačí raz chýbať a percento výrazne klesne.</p>${button(
       compareTerm,
       `Zobraziť obdobie ${formatTerm(compareTerm)}`,
     )}`;
     el.hidden = false;
   } else if (state.termId === compareTerm && newest !== compareTerm) {
-    el.innerHTML = `<p>Toto je predchádzajúce volebné obdobie. Nové zastupiteľstvo má za sebou ešte len prvé zasadnutia.</p>${button(
+    el.innerHTML = `<p>Pozeráte si predchádzajúce volebné obdobie. Noví poslanci mali zatiaľ len pár zasadnutí.</p>${button(
       newest,
       `Zobraziť nových poslancov`,
     )}`;
@@ -266,7 +265,7 @@ function renderChamberInfo(key) {
        <span>účasť ${formatPct(c.participation_rate)}</span>
        <a href="${escapeHtml(profileUrl(c.councilor_key))}">Otvoriť profil</a>`
     : `<strong>${plural(state.overview.councilors.length, "poslanec", "poslanci", "poslancov")}</strong>
-       <span>Vyberte kreslo a uvidíte, komu patrí</span>`;
+       <span>Meno sa ukáže po kliknutí na kreslo</span>`;
 }
 
 function renderOverview() {
@@ -298,9 +297,9 @@ function renderOverview() {
     "zasadnutí",
   )}, ${plural(ov.total_votes_in_window, "hlasovanie", "hlasovania", "hlasovaní")} (${dates}). ${
     state.absenceMode === "abs0n"
-      ? "Za neúčasť počítame aj to, keď bol poslanec v sále, ale nehlasoval."
-      : "Za neúčasť počítame iba to, keď poslanec nebol v sále."
-  } Kreslá sú zoradené podľa účasti, nie podľa skutočného sedenia.`;
+      ? "Ak bol poslanec v sále a nehlasoval, rátame to ako neúčasť."
+      : "Ak bol poslanec v sále a nehlasoval, ako neúčasť to nerátame."
+  } Kreslá sme zoradili podľa účasti, v skutočnosti poslanci sedia inak.`;
   renderChamber();
 }
 
@@ -331,9 +330,7 @@ function councilorNote(c) {
   const parts = [groupName(c.group)];
   // Councilors who joined late or left early have records only from a part of the term
   if (c.total_votes < state.overview.total_votes_in_window * 0.9) {
-    parts.push(
-      `záznam iba ${outOf(c.total_votes)} ${c.total_votes === 1 ? "hlasovania" : "hlasovaní"}`,
-    );
+    parts.push(`máme len ${plural(c.total_votes, "hlasovanie", "hlasovania", "hlasovaní")}`);
   }
   return parts.filter(Boolean).join(", ");
 }
@@ -344,7 +341,7 @@ function renderCouncilors() {
   const filtered = state.group !== "all" || state.band || state.search;
   $("councilorCount").textContent = rows.length
     ? plural(rows.length, "poslanec", "poslanci", "poslancov")
-    : "Tomuto výberu nezodpovedá žiadny poslanec.";
+    : "Nikoho sme nenašli. Skúste zrušiť filtre.";
   $("clearFilters").hidden = !filtered;
   $("councilorList").innerHTML = shown
     .map(
@@ -502,7 +499,7 @@ function voteCard(v) {
       .join("")}<li>Nehlasovali <strong>${v.not_voting_count}</strong></li><li>Neprítomní <strong>${
         v.absent_count
       }</strong></li></ul>
-    ${dissent ? `<details><summary>Kto nehlasoval za</summary>${dissent}</details>` : ""}
+    ${dissent ? `<details><summary>Kto bol proti alebo sa zdržal</summary>${dissent}</details>` : ""}
     <p class="doc-links">${voteDocLinks(v)}</p>
   </li>`;
 }
@@ -521,7 +518,7 @@ function renderVotes() {
     ? `${plural(votes.length, "hlasovanie", "hlasovania", "hlasovaní")}${
         state.votesSort === "divided" && !state.topic ? ", pri ktorých sa poslanci nezhodli" : ""
       }`
-    : "Nenašli sme žiadne hlasovanie. Skúste iné alebo kratšie slovo.";
+    : "Nič sme nenašli. Skúste iné slovo alebo len jeho začiatok, napríklad „parkov“.";
   $("votesList").innerHTML = votes.slice(0, state.votesShown).map(voteCard).join("");
   $("votesMore").hidden = votes.length <= state.votesShown;
   $("votesMore").textContent = `Zobraziť ďalšie (zostáva ${formatInt(votes.length - state.votesShown)})`;
