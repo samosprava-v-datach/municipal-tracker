@@ -127,6 +127,19 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
         (site_out / "trnava" / "terms" / "2022-2026" / "votes.json").read_text(encoding="utf-8")
     )
     assert votes_bundle["total_votes"] == 2
+    # Profiles refer to the votes of the term instead of repeating their details
+    profile = json.loads(
+        (
+            site_out
+            / "trnava"
+            / "terms"
+            / "2022-2026"
+            / "councilors"
+            / f"{by_name_0n['Kramár Branislav']['councilor_key']}.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert profile["vote_statuses"].keys() == {v["vote_id"] for v in votes_bundle["votes"]}
+    assert sorted(profile["vote_statuses"].values()) == ["NEHLASOVAL", "NEPRITOMNY"]
 
     trnava_idx = next(j for j in index["jurisdictions"] if j["slug"] == "trnava")
     assert trnava_idx["summary"]["median_participation"] == 0.5
@@ -187,6 +200,15 @@ def test_absences_use_members_known_from_sessions_with_complete_rosters(tmp_path
     rows = read_attendance(tmp_path / "processed", "ttsk")
     assert rows["2022-2026", "Peter Starý"]["votes_absent"] == 1
     assert rows["2022-2026", "Jana Nová"]["votes_absent"] == 0
+
+
+def test_person_listed_twice_in_one_vote_has_one_ballot(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "bsk"
+    write_session(raw_dir, 1, "2022-2026", {"Mgr. Karol Haas": "ZA", "Haas Karol": "NEHLASOVAL"})
+    process_jurisdiction("bsk", tmp_path / "raw", tmp_path / "processed")
+
+    ballots = (tmp_path / "processed" / "bsk" / "councilor_votes.jsonl").read_text("utf-8")
+    assert [json.loads(line)["status"] for line in ballots.splitlines()] == ["ZA"]
 
 
 def test_complete_rosters_are_not_extended(tmp_path: Path) -> None:

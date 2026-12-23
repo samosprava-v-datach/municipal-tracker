@@ -406,8 +406,6 @@ def _median(values: list[float]) -> float | None:
 def build_site_data(
     processed_root: Path,
     out_assets_data_dir: Path,
-    *,
-    recent_votes_per_councilor: int | None = None,
 ) -> dict[str, object]:
     """Build browser-ready JSON bundles for all jurisdictions."""
     out_assets_data_dir.mkdir(parents=True, exist_ok=True)
@@ -555,27 +553,6 @@ def build_site_data(
                     "NEHLASOVAL": sum(1 for r in rows if r["status"] == "NEHLASOVAL"),
                     "NEPRITOMNY": sum(1 for r in rows if r["status"] == "NEPRITOMNY"),
                 }
-                vote_slice = (
-                    rows[:recent_votes_per_councilor]
-                    if recent_votes_per_councilor is not None
-                    else rows
-                )
-                recent = [
-                    {
-                        "session_id": r["session_id"],
-                        "session_date": r["session_date"],
-                        "session_title": r["session_title"],
-                        "vote_number": r["vote_number"],
-                        "vote_title": r["vote_title"],
-                        "agenda_item": r.get("agenda_item"),
-                        "material_url": r.get("material_url"),
-                        "minutes_url": r.get("minutes_url"),
-                        "resolutions_url": r.get("resolutions_url"),
-                        "status": r["status"],
-                        "source_url": r["vote_source_url"],
-                    }
-                    for r in vote_slice
-                ]
                 _write_term_json(
                     term_dir / "councilors" / f"{ckey}.json",
                     {
@@ -589,7 +566,8 @@ def build_site_data(
                             ckey,
                             {"contested_votes_total": 0, "allies": [], "opponents": []},
                         ),
-                        "recent_votes": recent,
+                        # Titles, dates and links of the votes are in votes.json
+                        "vote_statuses": {r["vote_id"]: r["status"] for r in rows},
                     },
                 )
 

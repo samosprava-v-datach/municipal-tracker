@@ -295,6 +295,8 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
             "group": pl.Utf8,
             "status": pl.Utf8,
         },
+    ).unique(  # official records sometimes list a person twice in one vote, the real vote first
+        ["vote_id", "councilor_key"], keep="first", maintain_order=True
     )
 
     councilor_att_df = _aggregate_councilor_attendance(cv_df)
