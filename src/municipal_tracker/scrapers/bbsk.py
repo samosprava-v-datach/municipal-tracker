@@ -1,0 +1,350 @@
+from __future__ import annotations
+
+import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from urllib.parse import urljoin
+
+import httpx
+import pymupdf
+from bs4 import BeautifulSoup
+
+from ..models import CouncilorVote, RawSession, RawVote, VoteStatus
+from .base import BaseScraper, SessionStub
+
+logger = logging.getLogger(__name__)
+
+BBSK_HOST = "https://www.bbsk.sk"
+BBSK_TERM_PAGES: tuple[tuple[str, str], ...] = (
+    ("2026-2030", f"{BBSK_HOST}/zasadnutia-zastupitestva-bbsk-2026-2030"),
+    ("2022-2026", f"{BBSK_HOST}/zasadnutia-zastupitestva-bbsk-2022-2026"),
+)
+
+_SK_MONTHS = {
+    "januára": 1,
+    "februára": 2,
+    "marca": 3,
+    "apríla": 4,
+    "mája": 5,
+    "júna": 6,
+    "júla": 7,
+    "augusta": 8,
+    "septembra": 9,
+    "októbra": 10,
+    "novembra": 11,
+    "decembra": 12,
+}
+_DATE_SK_RE = re.compile(
+    r"(\d{1,2})\.\s*(januára|februára|marca|apríla|mája|júna|júla|augusta|septembra|októbra|novembra|decembra)\s*(\d{4})",
+    re.I,
+)
+_DATE_DMY_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
+_VOTE_HEAD_RE = re.compile(
+    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*Bod\s*č\.\s*([^\-\n]+?)\s*-\s*(.+)",
+    re.I,
+)
+_VOTE_NOTE_RE = re.compile(r"Poznámka:\s*(.+?)(?:\nZasadnutie|\nDňa:|$)", re.S | re.I)
+
+_VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
+    "za": ("ZA", "Za"),
+    "proti": ("PROTI", "Proti"),
+    "zdržal sa": ("ZDRZAL_SA", "Zdržal sa"),
+    "zdrzal sa": ("ZDRZAL_SA", "Zdržal sa"),
+    "nehlasoval": ("NEHLASOVAL", "Nehlasoval"),
+    "neprítomný": ("NEPRITOMNY", "Neprítomný"),
+    "nepritomny": ("NEPRITOMNY", "Neprítomný"),
+}
+
+
+def normalize_bbsk_vote(raw: str | None) -> tuple[VoteStatus | None, str]:
+    s = " ".join(str(raw or "").split())
+    low = s.casefold()
+    if low in _VOTE_MAP:
+        return _VOTE_MAP[low]
+    if "neprítomn" in low or "nepritomn" in low:
+        return "NEPRITOMNY", "Neprítomný"
+    if "nehlasov" in low:
+        return "NEHLASOVAL", "Nehlasoval"
+    if "zdržal" in low or "zdrzal" in low:
+        return "ZDRZAL_SA", "Zdržal sa"
+    if low == "proti":
+        return "PROTI", "Proti"
+    if low == "za":
+        return "ZA", "Za"
+    return None, s or "unknown"
+
+
+def parse_bbsk_date(text: str) -> str | None:
+    m = _DATE_SK_RE.search(text)
+    if m:
+        d = int(m.group(1))
+        mo = _SK_MONTHS[m.group(2).casefold()]
+        y = int(m.group(3))
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    m2 = _DATE_DMY_RE.search(text)
+    if m2:
+        d, mo, y = int(m2.group(1)), int(m2.group(2)), int(m2.group(3))
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    return None
+
+
+def parse_bbsk_sessions_js(html: str) -> list[dict[str, str]]:
+    """Extract session entries from the inline JS `const data = [...]` array on BBSK pages."""
+    m = re.search(r"const\s+data\s*=\s*\[(.*?)\];", html, re.S)
+    if not m:
+        return []
+    body = m.group(1)
+    entries: list[dict[str, str]] = []
+    for obj_m in re.finditer(r"\{([^{}]+)\}", body):
+        chunk = obj_m.group(1)
+        m_num = re.search(r'zasadnutie\s*:\s*"([^"]*)"', chunk)
+        m_date = re.search(r'datum\s*:\s*"([^"]*)"', chunk)
+        m_href = re.search(r"href=['\"]([^'\"]+)['\"]", chunk)
+        if not m_href:
+            continue
+        entries.append(
+            {
+                "number": (m_num.group(1).strip() if m_num else ""),
+                "date_raw": (m_date.group(1).strip() if m_date else ""),
+                "href": m_href.group(1).strip(),
+            }
+        )
+    return entries
+
+
+def parse_bbsk_vote_pdf(
+    pdf_bytes: bytes,
+    *,
+    vote_id: str,
+    vote_number: int,
+    source_url: str,
+) -> tuple[RawVote | None, list[str]]:
+    """Parse one BBSK 1-page voting PDF (Hlasoval(a) | Strana | Poslanec | Karta | Riadok)."""
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    if len(doc) == 0:
+        return None, [f"Vote {vote_id}: empty PDF"]
+
+    full_text = "\n".join(page.get_text("text") for page in doc)
+    m_head = _VOTE_HEAD_RE.search(full_text)
+    if m_head:
+        try:
+            vote_number = int(m_head.group(1))
+        except ValueError:
+            pass
+        bod = " ".join(m_head.group(2).split()).rstrip(".")
+        agenda_item = f"Bod {bod}" if bod else None
+        title = " ".join(m_head.group(3).split())
+    else:
+        agenda_item = None
+        title = f"Hlasovanie č. {vote_number}"
+
+    m_note = _VOTE_NOTE_RE.search(full_text)
+    if m_note:
+        note = " ".join(m_note.group(1).split())
+        if note and note.casefold() not in title.casefold():
+            title = f"{title} — {note}"
+
+    records: list[CouncilorVote] = []
+    seen_names: set[str] = set()
+
+    for page in doc:
+        spans: list[tuple[float, float, str]] = []
+        for blk in page.get_text("dict").get("blocks", []):
+            for line in blk.get("lines", []):
+                for sp in line.get("spans", []):
+                    t = " ".join(str(sp.get("text") or "").split())
+                    if not t:
+                        continue
+                    bbox = sp.get("bbox", [0, 0, 0, 0])
+                    spans.append((float(bbox[1]), float(bbox[0]), t))
+
+        header_y = 0.0
+        for y, _x, t in spans:
+            if "hlasoval(a)" in t.casefold() or t.casefold() == "poslanec":
+                header_y = max(header_y, y)
+
+        rows_by_y: list[tuple[float, list[tuple[float, str]]]] = []
+        for y, x, t in sorted(spans, key=lambda s: (s[0], s[1])):
+            if y <= header_y + 3.0:
+                continue
+            if rows_by_y and abs(y - rows_by_y[-1][0]) <= 6.0:
+                rows_by_y[-1][1].append((x, t))
+            else:
+                rows_by_y.append((y, [(x, t)]))
+
+        for _y, row_items in rows_by_y:
+            row_items.sort(key=lambda item: item[0])
+            texts = [t for _x, t in row_items]
+            if len(texts) < 3:
+                continue
+            # Handle both left-to-right and right-to-left column orderings
+            status, raw_label = normalize_bbsk_vote(texts[0])
+            if status is not None:
+                # Format: [Hlasoval(a), Strana, Poslanec, (Karta), Riadok]
+                middle = texts[1:]
+                while middle and middle[-1].isdigit():
+                    middle = middle[:-1]
+                while middle and middle[0].isdigit():
+                    middle = middle[1:]
+                name = " ".join(middle[0].split()) if middle else ""
+            else:
+                status, raw_label = normalize_bbsk_vote(texts[-1])
+                if status is None:
+                    continue
+                middle = texts[:-1]
+                while middle and middle[0].isdigit():
+                    middle = middle[1:]
+                name = " ".join(middle[0].split()) if middle else ""
+
+            if not name or name.casefold() in seen_names:
+                continue
+            seen_names.add(name.casefold())
+            records.append(CouncilorVote(councilor_name=name, status=status, raw_status=raw_label))
+
+    if not records:
+        return None, [f"Vote {vote_id}: 0 parsed records"]
+
+    return (
+        RawVote(
+            vote_id=vote_id,
+            vote_number=vote_number,
+            title=title,
+            result=None,
+            source_url=source_url,
+            agenda_item=agenda_item,
+            material_url=None,
+            records=records,
+        ),
+        [],
+    )
+
+
+class BbskScraper(BaseScraper):
+    """Scraper for Zastupiteľstvo Banskobystrického samosprávneho kraja (bbsk.sk)."""
+
+    def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
+        super().__init__(*args, timeout=45.0, **kwargs)
+        self.max_vote_workers = max_vote_workers
+        self._session_meta: dict[str, dict[str, str]] = {}
+
+    def _get_with_retry(self, client: httpx.Client, url: str) -> httpx.Response:
+        last_exc: Exception | None = None
+        for _attempt in range(3):
+            try:
+                resp = client.get(url)
+                resp.raise_for_status()
+                return resp
+            except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
+
+    def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
+        stubs: list[SessionStub] = []
+        seen: set[str] = set()
+        self._session_meta.clear()
+
+        for term_id, page_url in BBSK_TERM_PAGES:
+            resp = self._get_with_retry(client, page_url)
+            for item in parse_bbsk_sessions_js(resp.text):
+                href = item["href"]
+                full_url = urljoin(BBSK_HOST, href)
+                slug_id = re.sub(r"[^a-zA-Z0-9_-]+", "-", href.strip("/")).strip("-")
+                if not slug_id or slug_id in seen:
+                    continue
+                seen.add(slug_id)
+                snum = item["number"]
+                sdate = parse_bbsk_date(item["date_raw"])
+                title = (
+                    f"{snum}. zasadnutie Zastupiteľstva BBSK"
+                    if snum
+                    else f"Zasadnutie Zastupiteľstva BBSK ({slug_id})"
+                )
+                self._session_meta[slug_id] = {
+                    "term_id": term_id,
+                    "session_number": snum,
+                }
+                stubs.append(
+                    SessionStub(
+                        session_id=slug_id,
+                        title=title,
+                        session_date=sdate,
+                        source_url=full_url,
+                    )
+                )
+
+        return sorted(stubs, key=lambda s: (s.session_date or "", s.session_id), reverse=True)
+
+    def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
+        meta = self._session_meta.get(stub.session_id, {})
+        term_id = meta.get("term_id") or "2022-2026"
+        snum = meta.get("session_number") or None
+
+        resp = self._get_with_retry(client, stub.source_url)
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+        vote_pdf_urls: list[str] = []
+        seen_pdfs: set[str] = set()
+        minutes_url: str | None = None
+
+        for a in soup.find_all("a", href=True):
+            href = str(a["href"]).strip()
+            low = href.casefold()
+            if not low.endswith(".pdf"):
+                continue
+            full_u = urljoin(BBSK_HOST, href)
+            if "hlasovanie" in low:
+                if full_u not in seen_pdfs:
+                    seen_pdfs.add(full_u)
+                    vote_pdf_urls.append(full_u)
+            elif not minutes_url and "zapisnica" in low:
+                minutes_url = full_u
+
+        def _download_pdf(u: str) -> tuple[str, bytes | None, str | None]:
+            try:
+                r = self._get_with_retry(client, u)
+                return u, r.content, None
+            except Exception as exc:
+                return u, None, str(exc)
+
+        downloaded: list[tuple[str, bytes | None, str | None]] = []
+        if vote_pdf_urls:
+            with ThreadPoolExecutor(max_workers=self.max_vote_workers) as pool:
+                downloaded = list(pool.map(_download_pdf, vote_pdf_urls))
+
+        votes: list[RawVote] = []
+        warnings: list[str] = []
+        for idx, (vurl, content, err) in enumerate(downloaded, start=1):
+            vid = f"{self.jurisdiction.slug}-{stub.session_id}-{idx}"
+            if err or not content:
+                warnings.append(f"Vote {vid}: download failed ({err})")
+                continue
+            try:
+                rv, vwarn = parse_bbsk_vote_pdf(
+                    content,
+                    vote_id=vid,
+                    vote_number=idx,
+                    source_url=vurl,
+                )
+                warnings.extend(vwarn)
+                if rv is not None:
+                    votes.append(rv)
+            except Exception as exc:
+                warnings.append(f"Vote {vid}: parse error ({exc})")
+
+        return RawSession(
+            jurisdiction_slug=self.jurisdiction.slug,
+            session_id=stub.session_id,
+            term_id=term_id,
+            session_number=snum,
+            session_date=stub.session_date,
+            title=stub.title,
+            source_url=stub.source_url,
+            minutes_url=minutes_url,
+            resolutions_url=None,
+            video_url=None,
+            fetched_at_utc=datetime.now(UTC).isoformat(),
+            votes=votes,
+            warnings=warnings,
+        )

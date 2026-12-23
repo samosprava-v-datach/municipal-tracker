@@ -96,11 +96,11 @@ def extract_names_from_spans(spans: list[dict[str, object]]) -> list[str]:
                         candidate = f"{candidate}{t2}"
                         step = 3
                 if is_valid_person_name(candidate):
-                    names.append(" ".join(candidate.replace("\xa0", " ").split()))
+                    names.append(" ".join(candidate.replace("\xa0", " ").split()).strip(" ,;:"))
                 i += step
                 continue
         if is_valid_person_name(txt):
-            names.append(" ".join(txt.replace("\xa0", " ").split()))
+            names.append(" ".join(txt.replace("\xa0", " ").split()).strip(" ,;:"))
         i += 1
     return names
 
@@ -139,13 +139,15 @@ def parse_slovak_voting_pdf(
             low_ln = ln.casefold()
             if low_ln.startswith("číslo bodu:") and li + 1 < len(lines_plain):
                 nxt_ln = lines_plain[li + 1]
-                if not nxt_ln.casefold().startswith("poslanci mestského"):
+                if not nxt_ln.casefold().startswith(
+                    ("poslanci mestského", "poslanci zastupiteľstva")
+                ):
                     vtitle = nxt_ln
                 break
-            if low_ln.startswith("poslanci mestského") and li > 0:
+            if low_ln.startswith(("poslanci mestského", "poslanci zastupiteľstva")) and li > 0:
                 prev_ln = lines_plain[li - 1]
                 if not prev_ln.casefold().startswith(
-                    ("číslo ", "hlasovani", "mestské zastupiteľstvo")
+                    ("číslo ", "hlasovani", "mestské zastupiteľstvo", "zastupiteľstvo")
                 ):
                     vtitle = prev_ln
                 break
@@ -200,7 +202,7 @@ def parse_slovak_voting_pdf(
             if (
                 any(pat in low for pat in _NOISE_PATTERNS)
                 or low.startswith("číslo hlasovania:")
-                or low.startswith("poslanci mestského")
+                or low.startswith(("poslanci mestského", "poslanci zastupiteľstva"))
                 or float(sp["y"]) > 770.0
             ):
                 break
