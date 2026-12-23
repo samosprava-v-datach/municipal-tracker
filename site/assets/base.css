@@ -850,6 +850,7 @@ select:focus {
 
 .votes-explorer-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 
@@ -859,6 +860,7 @@ select:focus {
   border-radius: 4px;
   background: var(--bg);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -868,6 +870,11 @@ select:focus {
   gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
+}
+
+.vote-card-head > div {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .vote-counts-pills {

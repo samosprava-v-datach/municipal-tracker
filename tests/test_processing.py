@@ -252,3 +252,20 @@ def test_rebuild_removes_profiles_of_people_no_longer_in_the_data(tmp_path: Path
         build_site_data(tmp_path / "processed", site)
     assert [p.name for p in profiles.iterdir()] == ["jana-nova.json"]
     assert (site / "bsk" / "terms" / "2022-2026" / "votes.json").exists()
+
+
+def test_comparison_uses_the_newest_term_with_at_least_five_sessions(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "bsk"
+
+    def compared_term(new_sessions: int) -> str:
+        for number in range(1, 6 + new_sessions):
+            term = "2022-2026" if number <= 5 else "2026-2030"
+            write_session(raw_dir, number, term, {"Jana Nová": "ZA"})
+        process_jurisdiction("bsk", tmp_path / "raw", tmp_path / "processed")
+        index = build_site_data(tmp_path / "processed", tmp_path / "site")
+        return next(j for j in index["jurisdictions"] if j["slug"] == "bsk")["summary"][
+            "compare_term_id"
+        ]
+
+    assert compared_term(new_sessions=4) == "2022-2026"
+    assert compared_term(new_sessions=5) == "2026-2030"
