@@ -18,7 +18,18 @@ TITLES_RE = re.compile(
     r"|bc|doc|dac|prof|dr|csc|mba|dba|mpa|mph|mha|msc|mphil|mjur|ll|m|arch|art|dis|(?-i:MA|et))\b\.?",
     re.I,
 )
-_NO_GROUP = "(nezaradený)"
+# The source does not state the group for that term; officially unaffiliated councilors
+# have a group of their own, e.g. "Nezaradení"
+UNKNOWN_GROUP = "(neuvedené)"
+
+# People whose surname changed during the tracked period: former name key -> current name
+RENAMED_COUNCILORS: dict[str, dict[str, str]] = {
+    "nsk": {
+        "holeckova-martina": "Bajo Holečková Martina",
+        "ildiko-korosi": "Agócs Kőrösi Ildikó",
+    },
+    "zilina": {"filipova-jana": "Mgr. Jana Barčák Filipová"},
+}
 
 
 def strip_diacritics(value: str) -> str:
@@ -38,6 +49,18 @@ def name_token_key(name: str) -> str:
     cleaned = strip_diacritics(cleaned).casefold()
     tokens = sorted(re.findall(r"[a-z]+", cleaned))
     return "-".join(tokens) if tokens else slugify(name)
+
+
+def _apply_renames(slug: str, sessions: list[dict]) -> None:
+    """List people who changed their surname under the current one in all sessions."""
+    renamed = RENAMED_COUNCILORS.get(slug)
+    if not renamed:
+        return
+    for s in sessions:
+        for v in s.get("votes") or []:
+            for r in v["records"]:
+                name = r["councilor_name"]
+                r["councilor_name"] = renamed.get(name_token_key(name), name)
 
 
 def _load_councilor_lookup(raw_dir: Path) -> dict[tuple[str, str | None], dict[str, str | None]]:
@@ -126,6 +149,7 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
     warnings_count = 0
 
     sessions = [json.loads(sf.read_text(encoding="utf-8")) for sf in session_files]
+    _apply_renames(slug, sessions)
     _add_whole_session_absences(sessions)
 
     for sdata in sessions:
@@ -203,11 +227,13 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
                 if not raw_name:
                     continue
                 ckey = name_token_key(raw_name)
-                meta = councilor_lookup.get((ckey, term_id)) or councilor_lookup.get((ckey, None))
+                term_meta = councilor_lookup.get((ckey, term_id))
+                meta = term_meta or councilor_lookup.get((ckey, None))
                 display_name = (
                     str(meta["full_name"]) if meta and meta.get("full_name") else raw_name
                 )
-                group = str(meta["group"]) if meta and meta.get("group") else _NO_GROUP
+                # Clubs change between terms, so only the entry of this term counts
+                group = str((term_meta or {}).get("group") or UNKNOWN_GROUP)
                 status = str(rec.get("status") or "NEPRITOMNY")
 
                 councilor_vote_rows.append(

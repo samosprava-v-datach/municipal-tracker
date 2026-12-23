@@ -7,7 +7,7 @@ from pathlib import Path
 
 import polars as pl
 
-from .processing import slugify
+from .processing import UNKNOWN_GROUP, slugify
 from .registry import all_jurisdictions
 
 WINDOWS = ("full", "180d")
@@ -130,7 +130,7 @@ def _compute_overview(
         absences = (absent + not_voting) if absence_mode == "abs0n" else absent
         participated = total - absences
         rate = participated / total if total > 0 else 0.0
-        group_name = str(row["group"] or "(nezaradený)")
+        group_name = str(row["group"] or UNKNOWN_GROUP)
         councilors.append(
             {
                 "councilor_key": row["councilor_key"],
@@ -169,7 +169,7 @@ def _compute_overview(
         not_voting = int(row["votes_not_voting"])
         absences = (absent + not_voting) if absence_mode == "abs0n" else absent
         rate = (total - absences) / total if total > 0 else 0.0
-        gname = str(row["group"] or "(nezaradený)")
+        gname = str(row["group"] or UNKNOWN_GROUP)
         groups.append(
             {
                 "group": gname,
@@ -217,7 +217,7 @@ def _compute_voting_alignment(
         ["vote_id", "councilor_key", "councilor_name", "group", "status"]
     ).iter_rows():
         vid, ckey, cname, grp, st = row
-        councilor_info.setdefault(ckey, (cname, grp or "(nezaradený)"))
+        councilor_info.setdefault(ckey, (cname, grp or UNKNOWN_GROUP))
         votes_by_id[vid].append((ckey, st))
 
     # Keep only contested votes (at least 2 distinct active choices among councilors)
