@@ -246,6 +246,17 @@ def test_group_comes_from_the_term_of_the_vote(tmp_path: Path) -> None:
     assert rows["2018-2022", "Jana Nová"]["group"] == UNKNOWN_GROUP
 
 
+def test_vote_under_a_misspelled_name_replaces_the_derived_absence(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "presov"
+    voters = {"Zuzana Tkáčková": "ZA", "Zuzana Tkáčová": "NEPRITOMNY"}
+    write_session(raw_dir, 1, "2018-2022", voters)
+    process_jurisdiction("presov", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "presov")
+    assert list(rows) == [("2018-2022", "Zuzana Tkáčová")]
+    assert rows["2018-2022", "Zuzana Tkáčová"]["votes_for"] == 1
+    assert rows["2018-2022", "Zuzana Tkáčová"]["total_votes"] == 1
+
+
 def test_changed_surname_does_not_split_a_person(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "zilina"
     write_session(raw_dir, 1, "2022-2026", {"Mgr. Jana Filipová": "ZA"})
