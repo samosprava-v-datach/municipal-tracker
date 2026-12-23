@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 import httpx
@@ -16,11 +16,16 @@ logger = logging.getLogger(__name__)
 ARCGIS_ORG_BASE = "https://services-eu1.arcgis.com/qrtO0RIRViAdEN4F/arcgis/rest/services"
 PORTAL_URL = "https://opendata.kosice.sk/"
 
-# Official Open Data Kosice FeatureServer tables per electoral term
-KOSICE_TERM_SERVICES: list[tuple[str, str]] = [
-    ("2026-2030", "hlasovanie_2026_2030"),
-    ("2022-2026", "hlasovanie_2022_2026"),
-    ("2018-2022", "Hlasovanie_poslancov_MZ_-_volebné_obdobie_2018_-_2022"),
+# Official Open Data Kosice FeatureServer tables per electoral term, with the name
+# of the column that holds the councilor's club
+KOSICE_TERM_SERVICES: list[tuple[str, str, str]] = [
+    ("2026-2030", "hlasovanie_2026_2030", "poslanec_klub"),
+    ("2022-2026", "hlasovanie_2022_2026", "poslanec_klub"),
+    (
+        "2018-2022",
+        "Hlasovanie_poslancov_MZ_-_volebné_obdobie_2018_-_2022",
+        "poslanecky_klub",
+    ),
 ]
 
 _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
@@ -40,8 +45,10 @@ def parse_ke_date(value: object) -> str | None:
     if value is None:
         return None
     if isinstance(value, (int, float)) and value > 10_000_000_000:
-        # ArcGIS epoch milliseconds
-        return datetime.fromtimestamp(value / 1000.0, tz=UTC).date().isoformat()
+        # ArcGIS epoch milliseconds of midnight in Slovakia, which is 22:00 or 23:00 UTC
+        # of the previous day
+        moment = datetime.fromtimestamp(value / 1000.0, tz=UTC) + timedelta(hours=2)
+        return moment.date().isoformat()
     s = str(value).strip()
     m = _DATE_DOT_RE.search(s)
     if m:
@@ -72,9 +79,9 @@ def build_kosice_sessions_for_term(
     sessions_grouped: dict[str, dict[str, object]] = {}
 
     for row in rows:
-        first = str(row.get("poslanec_meno") or "").strip()
-        last = str(row.get("poslanec_priezvisko") or "").strip()
-        full_name = " ".join(p for p in (first, last) if p)
+        first = str(row.get("poslanec_meno") or "")
+        last = str(row.get("poslanec_priezvisko") or "")
+        full_name = " ".join(f"{first} {last}".split())
         if not full_name:
             continue
 
@@ -212,7 +219,9 @@ class KosiceScraper(BaseScraper):
         self._sessions_cache: dict[str, RawSession] = {}
         self._councilors_cache: list[CouncilorMeta] = []
 
-    def _fetch_all_rows(self, client: httpx.Client, service_name: str) -> list[dict[str, object]]:
+    def _fetch_all_rows(
+        self, client: httpx.Client, service_name: str, club_column: str
+    ) -> list[dict[str, object]]:
         url = f"{ARCGIS_ORG_BASE}/{quote(service_name, safe='')}/FeatureServer/0/query"
         rows: list[dict[str, object]] = []
         offset = 0
@@ -226,7 +235,7 @@ class KosiceScraper(BaseScraper):
                         "zasadnutie_cislo,zasadnutie_nazov,bod_cislo,bod_nazov,"
                         "hlasovanie_cislo,hlasovanie_poznamka,hlasovanie_kategoria,"
                         "hlasovanie_datum,poslanec_meno,poslanec_priezvisko,"
-                        "poslanec_klub,poslanec_hlasoval"
+                        f"{club_column},poslanec_hlasoval"
                     ),
                     "orderByFields": "ObjectId ASC",
                     "resultOffset": str(offset),
@@ -237,12 +246,14 @@ class KosiceScraper(BaseScraper):
             resp.raise_for_status()
             payload = resp.json()
             if "error" in payload:
-                logger.warning("[kosice] ArcGIS error for %s: %s", service_name, payload["error"])
-                break
+                raise RuntimeError(f"ArcGIS error for {service_name}: {payload['error']}")
             features = payload.get("features") or []
             if not features:
                 break
-            rows.extend(f["attributes"] for f in features if "attributes" in f)
+            for feature in features:
+                row = feature["attributes"]
+                row["poslanec_klub"] = row.pop(club_column)
+                rows.append(row)
             if not payload.get("exceededTransferLimit") and len(features) < self.page_size:
                 break
             offset += len(features)
@@ -264,9 +275,9 @@ class KosiceScraper(BaseScraper):
         stubs: list[SessionStub] = []
         self._councilors_cache.clear()
 
-        for term_id, service_name in KOSICE_TERM_SERVICES:
+        for term_id, service_name, club_column in KOSICE_TERM_SERVICES:
             logger.info("[kosice] Downloading Open Data table for %s", term_id)
-            rows = self._fetch_all_rows(client, service_name)
+            rows = self._fetch_all_rows(client, service_name, club_column)
             if not rows:
                 continue
             built, cs = build_kosice_sessions_for_term(
