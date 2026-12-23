@@ -89,12 +89,45 @@ def parse_trencin_session_links(
     return voting_pdf, minutes_pdf, resolutions_pdf
 
 
+_NOISE_PATTERNS = (
+    "pozn.",
+    "pozn:",
+    "np-",
+    "nebol prítomný",
+    "nebola prítomná",
+    "v rokovacej",
+    "zaprezentovaný",
+    "hlasovacom",
+    "strana ",
+)
+_TITLES_STRIP_RE = re.compile(
+    r"\b(?:mgr|ing|phd|mudr|judr|rndr|phdr|paeddr|bc|doc|prof|dr|csc|mba|mph|arch|art)\b\.?",
+    re.I,
+)
+
+
+def _is_valid_person_name(name: str) -> bool:
+    s = " ".join(name.split()).strip(" ,;:-")
+    if not s or len(s) < 5 or len(s) > 55:
+        return False
+    if any(ch.isdigit() for ch in s):
+        return False
+    low = s.casefold()
+    if low in {"np", "za", "proti", "nehlasovali", "zdržali sa", "neprítomní"}:
+        return False
+    if any(pat in low for pat in _NOISE_PATTERNS):
+        return False
+    # Must contain at least 2 real name words after stripping academic titles
+    without_titles = _TITLES_STRIP_RE.sub(" ", s)
+    words = [w for w in re.findall(r"[^\W\d_]+", without_titles, re.U) if len(w) >= 2]
+    return len(words) >= 2
+
+
 def _extract_names_from_spans(spans: list[dict[str, object]]) -> list[str]:
-    """Group bold-surname + regular-firstname adjacent PDF spans into full names."""
-    # Sort spans by reading order (y-row bucket, then x0)
+    """Group bold-surname + regular-firstname adjacent PDF spans into validated full names."""
     ordered = sorted(
         spans,
-        key=lambda s: (round(float(s["y"]) / 6.0), float(s["x"])),
+        key=lambda s: (round(float(s["y"]) / 8.0), float(s["x"])),
     )
     names: list[str] = []
     i = 0
@@ -104,17 +137,26 @@ def _extract_names_from_spans(spans: list[dict[str, object]]) -> list[str]:
         if not txt:
             i += 1
             continue
-        # In Trenčín PDFs, first part (titles + firstname) is non-bold and surname is bold.
+        low = txt.casefold()
+        if any(pat in low for pat in _NOISE_PATTERNS):
+            break
         if i + 1 < len(ordered):
             nxt = ordered[i + 1]
-            same_row = abs(float(nxt["y"]) - float(cur["y"])) <= 6.0
+            same_row = abs(float(nxt["y"]) - float(cur["y"])) <= 10.0
+            wrapped_below = (
+                abs(float(nxt["x"]) - float(cur["x"])) <= 18.0
+                and 0.0 < (float(nxt["y"]) - float(cur["y"])) <= 16.0
+            )
             nxt_is_bold = bool(nxt["is_bold"])
             cur_is_bold = bool(cur["is_bold"])
-            if same_row and not cur_is_bold and nxt_is_bold:
-                names.append(f"{txt} {str(nxt['text']).strip()}")
+            if (same_row or wrapped_below) and not cur_is_bold and nxt_is_bold:
+                candidate = f"{txt} {str(nxt['text']).strip()}"
+                if _is_valid_person_name(candidate):
+                    names.append(candidate)
                 i += 2
                 continue
-        names.append(txt)
+        if _is_valid_person_name(txt):
+            names.append(txt)
         i += 1
     return names
 
@@ -197,6 +239,8 @@ def parse_trencin_voting_pdf(
 
         for sp in body_spans:
             low = str(sp["text"]).casefold()
+            if any(pat in low for pat in _NOISE_PATTERNS) or float(sp["y"]) > 770.0:
+                break
             if low in _SECTION_HEADERS:
                 current_status, raw_lbl = _SECTION_HEADERS[low]
                 section_spans.setdefault(current_status, [])
