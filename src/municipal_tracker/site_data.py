@@ -11,6 +11,8 @@ from .processing import slugify
 from .registry import all_jurisdictions
 
 WINDOWS = ("full", "180d")
+# A new term enters the comparison of jurisdictions once it has this many sessions.
+MIN_COMPARE_SESSIONS = 5
 ABSENCE_MODES = ("abs0n", "abs0")
 ACTIVE_VOTE_STATUSES = {"ZA", "PROTI", "ZDRZAL_SA"}
 
@@ -597,9 +599,13 @@ def build_site_data(
         for path in stale:
             path.unlink()
 
-        # Pick the most representative term for cross-city comparison (prefer >= 3 sessions)
+        # Compare the newest term that has enough sessions to be representative
         compare_term = next(
-            (t for t in terms if int(term_overviews_full[t]["sessions_in_window"]) >= 3),
+            (
+                t
+                for t in terms
+                if int(term_overviews_full[t]["sessions_in_window"]) >= MIN_COMPARE_SESSIONS
+            ),
             default_term,
         )
         comp_ov = term_overviews_full[compare_term]
