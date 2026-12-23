@@ -1,21 +1,37 @@
 import {
   $,
   STATUS_LABELS,
+  STATUS_TEXT,
+  bandOf,
+  barRow,
   downloadCsv,
   downloadJson,
   escapeHtml,
   fetchJson,
+  fillTermSelect,
   formatInt,
   formatPct,
   formatSkDate,
+  formatTerm,
   getParam,
+  groupName,
   joinCouncilorVotes,
+  median,
   normalizeText,
+  outOf,
+  placeName,
+  plural,
   setParam,
+  showError,
+  voteDocLinks,
+  voteHeading,
+  wholePct,
+  wireTabs,
 } from "./common.js";
 
 const DATA_ROOT = "../assets/data";
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
+const STATUSES = Object.keys(STATUS_TEXT);
 
 const state = {
   city: getParam("city") || "trnava",
@@ -23,458 +39,376 @@ const state = {
   termId: getParam("term") || "",
   windowKey: getParam("window") === "180d" ? "180d" : "full",
   absenceMode: getParam("absence") === "abs0" ? "abs0" : "abs0n",
-  statusFilter: "all",
-  sessionFilter: "all",
+  status: "all",
+  session: "all",
   search: "",
-  visibleLimit: PAGE_SIZE,
+  shown: PAGE_SIZE,
   manifest: null,
   detail: null,
   votes: [],
+  typicalRate: null,
 };
 
-function levelBadge(level) {
-  if (level === "region") return "VÚC";
-  if (level === "city") return "Mesto";
-  return "Obec";
-}
+let loadSeq = 0;
+let selectTab;
 
-function getWindowFilteredVotes() {
-  const votes = state.votes;
-  if (!votes.length || state.windowKey === "full") return votes;
+const sessionKey = (v) => v.session_id || `${v.session_date}-${v.session_title}`;
 
-  const dates = votes.map((v) => v.session_date).filter(Boolean).sort();
-  if (!dates.length) return votes;
-  const maxDate = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
-  const cutoff = new Date(maxDate.getTime() - 180 * 86400 * 1000).toISOString().slice(0, 10);
-  return votes.filter((v) => !v.session_date || v.session_date >= cutoff);
+function windowVotes() {
+  if (state.windowKey === "full") return state.votes;
+  const dates = state.votes.map((v) => v.session_date).filter(Boolean).sort();
+  if (!dates.length) return state.votes;
+  const last = new Date(`${dates.at(-1)}T00:00:00Z`);
+  const cutoff = new Date(last.getTime() - 180 * 86400 * 1000).toISOString().slice(0, 10);
+  return state.votes.filter((v) => !v.session_date || v.session_date >= cutoff);
 }
 
 function computeStats(votes) {
-  const counts = {
-    ZA: 0,
-    PROTI: 0,
-    ZDRZAL_SA: 0,
-    NEHLASOVAL: 0,
-    NEPRITOMNY: 0,
-  };
-  for (const v of votes) {
-    if (v.status in counts) counts[v.status] += 1;
-  }
+  const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+  for (const v of votes) counts[v.status] += 1;
+  const absences = counts.NEPRITOMNY + (state.absenceMode === "abs0n" ? counts.NEHLASOVAL : 0);
   const total = votes.length;
-  const absences =
-    state.absenceMode === "abs0n" ? counts.NEPRITOMNY + counts.NEHLASOVAL : counts.NEPRITOMNY;
-  const participated = total - absences;
-  const voted = counts.ZA + counts.PROTI + counts.ZDRZAL_SA;
-  const rate = total > 0 ? participated / total : null;
-  return { total, participated, absences, voted, rate, counts };
+  return { total, absences, counts, rate: total ? (total - absences) / total : null };
 }
 
-function renderHeaderAndKpis(windowVotes) {
+function renderHead() {
   const d = state.detail;
-  const j = state.manifest?.jurisdiction;
-  if (!d) return;
-
-  document.title = `${d.councilor_name} — ${j?.name || state.city} Dochádzka`;
-  $("brandKicker").textContent = [
-    j ? levelBadge(j.level) : null,
-    j?.name,
-    j?.okres ? `Okres ${j.okres}` : null,
-    j?.kraj,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const place = placeName(state.manifest.jurisdiction);
+  document.title = `${d.councilor_name}, ${place} | Samospráva Dochádzka`;
   $("councilorName").textContent = d.councilor_name;
-  $("councilorSub").textContent = `${d.group || "(neuvedené)"} · Obdobie ${d.term_id}`;
-  $("backLink").href = `../?city=${encodeURIComponent(state.city)}&term=${encodeURIComponent(
-    state.termId,
-  )}`;
-  if (j?.official_portal_url) {
-    $("portalLinkWrap").innerHTML = `<a class="source-pill" href="${escapeHtml(
-      j.official_portal_url,
-    )}" target="_blank" rel="noopener">Oficiálny portál ↗</a>`;
-  }
-
-  const st = computeStats(windowVotes);
-  const kpiItems = [
-    { label: "Účasť", value: formatPct(st.rate) },
-    { label: "Prítomný", value: formatInt(st.participated) },
-    { label: "Absencie", value: formatInt(st.absences) },
-    { label: "Hlasoval", value: formatInt(st.voted) },
-    { label: "Spolu hlasovaní", value: formatInt(st.total) },
-  ];
-  $("kpis").innerHTML = kpiItems
-    .map(
-      (it) =>
-        `<div class="kpi"><div class="kpi-label">${escapeHtml(
-          it.label,
-        )}</div><div class="kpi-value">${escapeHtml(it.value)}</div></div>`,
-    )
-    .join("");
-
-  const dates = windowVotes.map((v) => v.session_date).filter(Boolean).sort();
-  const rangeStr =
-    dates.length > 0
-      ? `${formatSkDate(dates[0])} – ${formatSkDate(dates[dates.length - 1])}`
-      : "—";
-  const sessionsCount = new Set(windowVotes.map((v) => v.session_id || v.session_date)).size;
-  $("meta").textContent = `Obdobie dát: ${rangeStr} · Zasadnutí: ${sessionsCount} · Režim absencie: ${
-    state.absenceMode === "abs0n" ? "0 + N" : "iba 0"
-  }`;
-
-  $("breakdownGrid").innerHTML = ["ZA", "PROTI", "ZDRZAL_SA", "NEHLASOVAL", "NEPRITOMNY"]
-    .map(
-      (code) => `
-      <div class="kpi">
-        <div class="kpi-label">${escapeHtml(STATUS_LABELS[code])}</div>
-        <div class="kpi-value">${formatInt(st.counts[code])}</div>
-      </div>
-    `,
-    )
-    .join("");
+  $("councilorSub").textContent = [place, groupName(d.group)].filter(Boolean).join(", ");
 }
 
-function renderSessionAttendance(windowVotes) {
-  const bySession = new Map();
-  for (const v of windowVotes) {
-    const key = v.session_id || `${v.session_date}-${v.session_title}`;
-    if (!bySession.has(key)) {
-      bySession.set(key, {
-        key,
-        date: v.session_date,
-        title: v.session_title,
-        minutes_url: v.minutes_url,
-        resolutions_url: v.resolutions_url,
-        votes: [],
-      });
-    }
-    bySession.get(key).votes.push(v);
-  }
+function renderBackLink() {
+  const params = new URLSearchParams({ city: state.city, term: state.termId });
+  if (state.windowKey !== "full") params.set("window", state.windowKey);
+  if (state.absenceMode !== "abs0n") params.set("absence", state.absenceMode);
+  $("backLink").href = `../?${params.toString()}`;
+}
 
-  const sessions = [...bySession.values()].sort((a, b) =>
-    String(b.date || "").localeCompare(String(a.date || "")),
-  );
-  $("sessionsSummaryHint").textContent = `${sessions.length} zasadnutí`;
-
-  // Populate session dropdown filter
-  const sel = $("sessionFilter");
-  const prev = state.sessionFilter;
-  sel.innerHTML = `<option value="all">Všetky zasadnutia (${sessions.length})</option>${sessions
-    .map(
-      (s) =>
-        `<option value="${escapeHtml(s.key)}" ${s.key === prev ? "selected" : ""}>${formatSkDate(
-          s.date,
-        )} — ${escapeHtml(s.title)}</option>`,
-    )
-    .join("")}`;
-
-  const el = $("sessionAttendanceList");
-  if (!sessions.length) {
-    el.innerHTML = `<div class="meta">Žiadne zasadnutia v zvolenom období.</div>`;
+function renderOverview(votes) {
+  const st = computeStats(votes);
+  $("overview").hidden = !st.total;
+  if (!st.total) {
+    $("rangeNote").textContent = "V tomto období nie sú žiadne hlasovania.";
     return;
   }
+  $("headline").textContent = `Účasť na ${wholePct(st.rate)} zo 100 hlasovaní`;
+  const typical = state.typicalRate;
+  $("bigBar").innerHTML = `<span class="bar-track"><span class="bar-fill band-${bandOf(
+    st.rate,
+  )}" style="width:${(st.rate * 100).toFixed(1)}%"></span></span>${
+    typical === null
+      ? ""
+      : `<span class="median-mark" style="left:${(typical * 100).toFixed(1)}%"></span>`
+  }`;
+  $("medianNote").textContent =
+    typical === null
+      ? ""
+      : `Čiarka označuje typického poslanca tohto zastupiteľstva: ${formatPct(typical)}.`;
 
-  el.innerHTML = sessions
-    .map((s) => {
-      const st = computeStats(s.votes);
-      const links = [
-        s.minutes_url
-          ? `<a href="${escapeHtml(s.minutes_url)}" target="_blank" rel="noopener">Zápisnica</a>`
-          : "",
-        s.resolutions_url
-          ? `<a href="${escapeHtml(s.resolutions_url)}" target="_blank" rel="noopener">Uznesenia</a>`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("");
-      return `
-        <div class="session-row">
-          <div>
-            <div class="session-title">${escapeHtml(s.title)}</div>
-            <div class="session-meta">${formatSkDate(s.date)} · Prítomný: ${formatInt(
-              st.participated,
-            )} / ${formatInt(st.total)} (${formatPct(st.rate)}) · Absencie: ${formatInt(
-              st.absences,
-            )}</div>
-          </div>
-          <div class="session-links">
-            <button type="button" class="filter-session-btn" data-session="${escapeHtml(
-              s.key,
-            )}">Filtrovať hlasovania</button>
-            ${links}
-          </div>
-        </div>
-      `;
+  $("splitBar").innerHTML = STATUSES.map(
+    (s) => `<span class="status-bg-${s}" style="flex-grow:${st.counts[s]}"></span>`,
+  ).join("");
+  $("statusCounts").innerHTML = STATUSES.map(
+    (s) =>
+      `<button type="button" class="status-count" data-status="${s}" aria-pressed="${
+        state.status === s
+      }"><span class="swatch status-bg-${s}"></span>${STATUS_TEXT[s]} <strong>${formatInt(
+        st.counts[s],
+      )}</strong></button>`,
+  ).join("");
+
+  const dates = votes.map((v) => v.session_date).filter(Boolean).sort();
+  const range =
+    dates[0] === dates.at(-1)
+      ? formatSkDate(dates[0])
+      : `${formatSkDate(dates[0])} až ${formatSkDate(dates.at(-1))}`;
+  $("rangeNote").textContent = `Neúčasť pri ${formatInt(st.absences)} ${outOf(st.total)} ${
+    st.total === 1 ? "hlasovania" : "hlasovaní"
+  } (${range}).`;
+}
+
+function renderSessions(votes) {
+  const sessions = new Map();
+  for (const v of votes) {
+    const key = sessionKey(v);
+    if (!sessions.has(key)) sessions.set(key, []);
+    sessions.get(key).push(v);
+  }
+  const rows = [...sessions].sort(([, a], [, b]) =>
+    String(b[0].session_date || "").localeCompare(String(a[0].session_date || "")),
+  );
+  $("sessionFilter").innerHTML = `<option value="all">Všetky</option>${rows
+    .map(
+      ([key, [first]]) =>
+        `<option value="${escapeHtml(key)}">${formatSkDate(first.session_date)}, ${escapeHtml(
+          first.session_title,
+        )}</option>`,
+    )
+    .join("")}`;
+  if (!sessions.has(state.session)) state.session = "all";
+  $("sessionFilter").value = state.session;
+
+  $("sessionList").innerHTML = rows
+    .map(([key, list]) => {
+      const st = computeStats(list);
+      return `<li><button type="button" class="bar-row" data-session="${escapeHtml(key)}">${barRow({
+        name: `${formatSkDate(list[0].session_date)}, ${list[0].session_title}`,
+        note: st.absences
+          ? `Neúčasť pri ${formatInt(st.absences)} ${outOf(st.total)} ${
+              st.total === 1 ? "hlasovania" : "hlasovaní"
+            }`
+          : "Účasť na všetkých hlasovaniach",
+        rate: st.rate,
+      })}</button></li>`;
     })
     .join("");
-
-  el.querySelectorAll(".filter-session-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.sessionFilter = btn.dataset.session;
-      state.visibleLimit = PAGE_SIZE;
-      $("sessionFilter").value = state.sessionFilter;
-      renderVoteLog(windowVotes);
-      $("voteLog").scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-  });
 }
 
 function renderAlignment() {
-  const align = state.detail?.alignment;
-  const alliesEl = $("alliesList");
-  const oppEl = $("opponentsList");
+  const align = state.detail.alignment;
+  const enough = Boolean(align?.contested_votes_total);
+  $("alignment").hidden = !enough;
+  $("alignmentNote").textContent = enough
+    ? `Porovnávame ${plural(
+        align.contested_votes_total,
+        "hlasovanie",
+        "hlasovania",
+        "hlasovaní",
+      )} z celého obdobia, pri ktorých sa poslanci nezhodli. Percento ukazuje, ako často dvaja poslanci hlasovali rovnako.`
+    : "V tomto období poslanci nemali dosť hlasovaní, pri ktorých by sa nezhodli.";
+  if (!enough) return;
 
-  if (!align || !align.contested_votes_total) {
-    alliesEl.innerHTML = `<div class="meta">Nedostatok sporných hlasovaní v tomto období.</div>`;
-    oppEl.innerHTML = `<div class="meta">Nedostatok sporných hlasovaní v tomto období.</div>`;
-    return;
-  }
-
-  $("alliesHint").textContent = `Na základe ${align.contested_votes_total} sporných hlasovaní`;
-  $("opponentsHint").textContent = `Min. ${align.min_shared_votes || 1} spoločných sporných hlasovaní`;
-
-  const renderPeerList = (el, peers, isOpp) => {
-    if (!peers || !peers.length) {
-      el.innerHTML = `<div class="meta">Žiadni poslanci nespĺňajú minimum spoločných hlasovaní.</div>`;
-      return;
-    }
-    el.innerHTML = peers
-      .map((p, idx) => {
-        const href = `?city=${encodeURIComponent(state.city)}&id=${encodeURIComponent(
-          p.councilor_key,
-        )}&term=${encodeURIComponent(state.termId)}&window=${encodeURIComponent(
-          state.windowKey,
-        )}&absence=${encodeURIComponent(state.absenceMode)}`;
-        return `
-          <a class="rank-row" href="${escapeHtml(href)}">
-            <div class="rank-num">${idx + 1}.</div>
-            <div style="min-width:0">
-              <div class="rank-name">${escapeHtml(p.councilor_name)}</div>
-              <div class="rank-sub">${escapeHtml(p.group)}</div>
-            </div>
-            <div class="rank-metric">
-              <div class="rank-pct ${isOpp ? "low" : ""}">${formatPct(p.agreement_rate)}</div>
-              <div class="rank-abs">${p.same_votes} / ${p.shared_votes} zhoda</div>
-            </div>
-          </a>
-        `;
+  const list = (peers) =>
+    peers
+      .map((p) => {
+        const params = new URLSearchParams({
+          city: state.city,
+          id: p.councilor_key,
+          term: state.termId,
+          window: state.windowKey,
+          absence: state.absenceMode,
+        });
+        return `<li><a class="bar-row" href="?${escapeHtml(params.toString())}">${barRow({
+          name: p.councilor_name,
+          note: `${groupName(p.group) ? `${groupName(p.group)}, ` : ""}rovnako ${formatInt(
+            p.same_votes,
+          )} ${outOf(p.shared_votes)}`,
+          rate: p.agreement_rate,
+          band: "neutral",
+        })}</a></li>`;
       })
-      .join("");
-  };
-
-  renderPeerList(alliesEl, align.allies, false);
-  renderPeerList(oppEl, align.opponents, true);
+      .join("") || `<li class="muted">Nedostatok spoločných hlasovaní na porovnanie.</li>`;
+  $("alliesList").innerHTML = list(align.allies);
+  $("opponentsList").innerHTML = list(align.opponents);
 }
 
-function getFilteredLogVotes(windowVotes) {
+function filteredVotes() {
   const q = normalizeText(state.search);
-  return windowVotes.filter((v) => {
-    if (state.statusFilter !== "all" && v.status !== state.statusFilter) return false;
-    const skey = v.session_id || `${v.session_date}-${v.session_title}`;
-    if (state.sessionFilter !== "all" && skey !== state.sessionFilter) return false;
-    if (q) {
-      const hay = normalizeText(
-        `${v.agenda_item || ""} ${v.vote_title || ""} ${v.session_title || ""}`,
-      );
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  return windowVotes().filter(
+    (v) =>
+      (state.status === "all" || v.status === state.status) &&
+      (state.session === "all" || sessionKey(v) === state.session) &&
+      (!q ||
+        normalizeText(`${v.agenda_item || ""} ${v.vote_title} ${v.session_title}`).includes(q)),
+  );
 }
 
-function renderVoteLog(windowVotes) {
-  const filtered = getFilteredLogVotes(windowVotes);
-
-  $("votesCountHint").textContent = `Zobrazených ${Math.min(
-    state.visibleLimit,
-    filtered.length,
-  )} z ${filtered.length} hlasovaní`;
-
-  const el = $("voteLog");
-  if (!filtered.length) {
-    el.innerHTML = `<div class="meta">Žiadne hlasovania nezodpovedajú filtru.</div>`;
-    $("loadMoreWrap").style.display = "none";
-    return;
+function renderVotes() {
+  const votes = filteredVotes();
+  $("votesCount").textContent = votes.length
+    ? plural(votes.length, "hlasovanie", "hlasovania", "hlasovaní")
+    : "Tomuto výberu nezodpovedá žiadne hlasovanie.";
+  $("clearFilters").hidden = state.status === "all" && state.session === "all" && !state.search;
+  $("statusFilter").value = state.status;
+  for (const btn of $("statusCounts").children) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.status === state.status));
   }
-
-  const slice = filtered.slice(0, state.visibleLimit);
-  el.innerHTML = slice
+  $("voteLog").innerHTML = votes
+    .slice(0, state.shown)
     .map((v) => {
-      const isGeneric = normalizeText(v.vote_title) === "hlasovanie";
-      const headline = v.agenda_item || v.vote_title;
-      const subVote =
-        v.agenda_item && !isGeneric
-          ? `<div class="vote-sub-label">Hlasovanie: <strong>${escapeHtml(v.vote_title)}</strong></div>`
-          : "";
-      const docLinks = [
-        `<a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener">Hlasovanie ↗</a>`,
-        v.material_url
-          ? `<a href="${escapeHtml(v.material_url)}" target="_blank" rel="noopener">Materiál PDF</a>`
-          : "",
-        v.minutes_url
-          ? `<a href="${escapeHtml(v.minutes_url)}" target="_blank" rel="noopener">Zápisnica</a>`
-          : "",
-        v.resolutions_url
-          ? `<a href="${escapeHtml(v.resolutions_url)}" target="_blank" rel="noopener">Uznesenia</a>`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("");
-
-      return `
-        <div class="vote-log-row">
-          <div class="meta">${formatSkDate(v.session_date)}</div>
-          <div style="min-width:0">
-            <a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener"><strong>${escapeHtml(
-              headline,
-            )}</strong></a>
-            ${subVote}
-            <div class="rank-sub">${escapeHtml(v.session_title)}</div>
-            <div class="vote-doc-links">${docLinks}</div>
-          </div>
-          <div><span class="status-pill status-${escapeHtml(v.status)}">${escapeHtml(
-            STATUS_LABELS[v.status] || v.status,
-          )}</span></div>
+      const { heading, context } = voteHeading(v);
+      return `<li class="vote-row">
+        <span class="status status-${v.status}">${STATUS_TEXT[v.status]}</span>
+        <div>
+          <h3>${escapeHtml(heading)}</h3>
+          ${context ? `<p>${escapeHtml(context)}</p>` : ""}
+          <p class="muted">${formatSkDate(v.session_date)}, ${escapeHtml(v.session_title)}</p>
+          <p class="doc-links">${voteDocLinks(v)}</p>
         </div>
-      `;
+      </li>`;
     })
     .join("");
+  const left = votes.length - state.shown;
+  $("loadMore").hidden = left <= 0;
+  $("loadMore").textContent = `Zobraziť ďalšie (zostáva ${formatInt(left)})`;
+}
 
-  if (filtered.length > state.visibleLimit) {
-    $("loadMoreWrap").style.display = "flex";
-    $("loadMoreBtn").textContent = `Zobraziť ďalšie (${filtered.length - state.visibleLimit} zostáva)`;
-  } else {
-    $("loadMoreWrap").style.display = "none";
-  }
+function filterVotes(changes) {
+  Object.assign(state, changes, { shown: PAGE_SIZE });
+  renderVotes();
+}
+
+async function loadTypicalRate() {
+  const { termId, windowKey, absenceMode } = state;
+  const overview = await fetchJson(
+    `${DATA_ROOT}/${state.city}/terms/${termId}/overview_${windowKey}_${absenceMode}.json`,
+  );
+  return median(overview.councilors.map((c) => c.participation_rate));
 }
 
 function renderAll() {
-  const windowVotes = getWindowFilteredVotes();
-  renderHeaderAndKpis(windowVotes);
-  renderAlignment();
-  renderSessionAttendance(windowVotes);
-  renderVoteLog(windowVotes);
+  const votes = windowVotes();
+  renderBackLink();
+  renderOverview(votes);
+  renderSessions(votes);
+  renderVotes();
 }
 
-async function loadTermDetail() {
-  state.visibleLimit = PAGE_SIZE;
-  state.sessionFilter = "all";
+async function loadTerm() {
+  const seq = ++loadSeq;
+  const root = `${DATA_ROOT}/${state.city}/terms/${state.termId}`;
+  renderBackLink();
   try {
-    const termRoot = `${DATA_ROOT}/${state.city}/terms/${state.termId}`;
-    const [detail, votesBundle] = await Promise.all([
-      fetchJson(`${termRoot}/councilors/${state.councilorKey}.json`),
-      fetchJson(`${termRoot}/votes.json`),
+    const [detail, bundle, typicalRate] = await Promise.all([
+      fetchJson(`${root}/councilors/${encodeURIComponent(state.councilorKey)}.json`),
+      fetchJson(`${root}/votes.json`),
+      loadTypicalRate(),
     ]);
+    if (seq !== loadSeq) return;
     state.detail = detail;
-    state.votes = joinCouncilorVotes(votesBundle.votes, detail.vote_statuses);
+    state.votes = joinCouncilorVotes(bundle.votes, detail.vote_statuses);
+    state.typicalRate = typicalRate;
+    state.session = "all";
+    state.shown = PAGE_SIZE;
+    $("pageError").hidden = true;
+    $("profileContent").hidden = false;
+    renderHead();
+    renderAlignment();
     renderAll();
-  } catch (err) {
-    $("meta").textContent = `Pre obdobie ${state.termId} nemá tento poslanec záznamy (${err.message}).`;
-    $("kpis").innerHTML = "";
-    $("breakdownGrid").innerHTML = "";
-    $("sessionAttendanceList").innerHTML = "";
-    $("voteLog").innerHTML = `<div class="meta">Žiadne hlasovania v období ${escapeHtml(
-      state.termId,
-    )}.</div>`;
+  } catch {
+    if (seq !== loadSeq) return;
+    if (!state.detail) $("councilorName").textContent = "Profil poslanca";
+    $("overview").hidden = true;
+    $("profileContent").hidden = true;
+    $("rangeNote").textContent = "";
+    showError(
+      `Za obdobie ${formatTerm(state.termId)} sa záznamy tohto poslanca nepodarilo načítať. ` +
+        "Možno vtedy nebol poslancom. Vyberte iné volebné obdobie alebo sa vráťte na zoznam poslancov.",
+    );
   }
 }
 
+async function changeCounting() {
+  setParam("window", state.windowKey === "full" ? null : state.windowKey);
+  setParam("absence", state.absenceMode === "abs0n" ? null : state.absenceMode);
+  state.shown = PAGE_SIZE;
+  const seq = ++loadSeq;
+  const typicalRate = await loadTypicalRate().catch(() => null);
+  if (seq !== loadSeq) return;
+  state.typicalRate = typicalRate;
+  renderAll();
+}
+
 function wireEvents() {
-  $("windowSelect").value = state.windowKey;
-  $("absenceSelect").value = state.absenceMode;
+  $("statusFilter").innerHTML = `<option value="all">Všetky odpovede</option>${STATUSES.map(
+    (s) => `<option value="${s}">${STATUS_TEXT[s]}</option>`,
+  ).join("")}`;
+  $("absenceCheck").checked = state.absenceMode === "abs0n";
+  $("windowCheck").checked = state.windowKey === "180d";
 
   $("termSelect").addEventListener("change", (e) => {
     state.termId = e.target.value;
     setParam("term", state.termId);
-    loadTermDetail();
+    loadTerm();
   });
-  $("windowSelect").addEventListener("change", (e) => {
-    state.windowKey = e.target.value;
-    setParam("window", state.windowKey);
-    state.visibleLimit = PAGE_SIZE;
-    renderAll();
+  $("absenceCheck").addEventListener("change", (e) => {
+    state.absenceMode = e.target.checked ? "abs0n" : "abs0";
+    changeCounting();
   });
-  $("absenceSelect").addEventListener("change", (e) => {
-    state.absenceMode = e.target.value;
-    setParam("absence", state.absenceMode);
-    renderAll();
+  $("windowCheck").addEventListener("change", (e) => {
+    state.windowKey = e.target.checked ? "180d" : "full";
+    changeCounting();
   });
-  $("voteSearchInput").addEventListener("input", (e) => {
-    state.search = e.target.value;
-    state.visibleLimit = PAGE_SIZE;
-    renderVoteLog(getWindowFilteredVotes());
+
+  $("statusCounts").addEventListener("click", (e) => {
+    const status = e.target.closest("[data-status]")?.dataset.status;
+    if (!status) return;
+    filterVotes({ status: state.status === status ? "all" : status });
+    selectTab("hlasovania");
   });
-  $("statusFilter").addEventListener("change", (e) => {
-    state.statusFilter = e.target.value;
-    state.visibleLimit = PAGE_SIZE;
-    renderVoteLog(getWindowFilteredVotes());
+  $("sessionList").addEventListener("click", (e) => {
+    const session = e.target.closest("[data-session]")?.dataset.session;
+    if (!session) return;
+    $("sessionFilter").value = session;
+    $("voteSearchInput").value = "";
+    filterVotes({ session, status: "all", search: "" });
+    selectTab("hlasovania");
+    $("tab-hlasovania").focus();
   });
-  $("sessionFilter").addEventListener("change", (e) => {
-    state.sessionFilter = e.target.value;
-    state.visibleLimit = PAGE_SIZE;
-    renderVoteLog(getWindowFilteredVotes());
+  $("voteSearchInput").addEventListener("input", (e) =>
+    filterVotes({ search: e.target.value.trim() }),
+  );
+  $("statusFilter").addEventListener("change", (e) => filterVotes({ status: e.target.value }));
+  $("sessionFilter").addEventListener("change", (e) => filterVotes({ session: e.target.value }));
+  $("clearFilters").addEventListener("click", () => {
+    $("voteSearchInput").value = "";
+    $("sessionFilter").value = "all";
+    filterVotes({ status: "all", session: "all", search: "" });
+    $("voteSearchInput").focus();
   });
-  $("loadMoreBtn").addEventListener("click", () => {
-    state.visibleLimit += PAGE_SIZE;
-    renderVoteLog(getWindowFilteredVotes());
+  $("loadMore").addEventListener("click", () => {
+    state.shown += PAGE_SIZE;
+    renderVotes();
   });
-  $("exportProfileCsv").addEventListener("click", () => {
-    const rows = getFilteredLogVotes(getWindowFilteredVotes());
+
+  $("exportProfileCsv").addEventListener("click", () =>
     downloadCsv(
       `${state.city}_${state.termId}_${state.councilorKey}_votes.csv`,
       ["datum", "zasadnutie", "bod_programu", "hlasovanie", "stav", "zdroj_url", "material_url"],
-      rows.map((v) => [
+      filteredVotes().map((v) => [
         v.session_date,
         v.session_title,
         v.agenda_item || "",
         v.vote_title,
-        STATUS_LABELS[v.status] || v.status,
+        STATUS_LABELS[v.status],
         v.source_url,
         v.material_url || "",
       ]),
-    );
-  });
-  $("exportProfileJson").addEventListener("click", () => {
+    ),
+  );
+  $("exportProfileJson").addEventListener("click", () =>
     downloadJson(`${state.city}_${state.termId}_${state.councilorKey}_votes.json`, {
       jurisdiction: state.city,
       term_id: state.termId,
-      councilor_name: state.detail?.councilor_name,
-      group: state.detail?.group,
-      votes: getFilteredLogVotes(getWindowFilteredVotes()),
-    });
-  });
+      councilor_name: state.detail.councilor_name,
+      group: state.detail.group,
+      votes: filteredVotes(),
+    }),
+  );
 }
 
 async function init() {
   wireEvents();
+  selectTab = wireTabs();
+  selectTab(getParam("tab"));
   if (!state.councilorKey) {
-    $("councilorName").textContent = "Chýba ID poslanca";
-    $("meta").textContent = "Vráťte sa na prehľad a vyberte poslanca.";
+    $("councilorName").textContent = "Profil poslanca";
+    showError("Odkaz neobsahuje meno poslanca. Vráťte sa na zoznam a vyberte poslanca.");
     return;
   }
-
   try {
     state.manifest = await fetchJson(`${DATA_ROOT}/${state.city}/manifest.json`);
-    const terms = state.manifest.terms || [];
-    if (!terms.includes(state.termId)) {
-      state.termId = state.manifest.default_term_id || terms[0];
-    }
-
-    const termSel = $("termSelect");
-    termSel.innerHTML = terms
-      .map(
-        (t) =>
-          `<option value="${escapeHtml(t)}" ${t === state.termId ? "selected" : ""}>${escapeHtml(
-            t,
-          )}</option>`,
-      )
-      .join("");
-    termSel.disabled = false;
-
-    await loadTermDetail();
-  } catch (err) {
-    $("councilorName").textContent = "Chyba načítania";
-    $("meta").textContent = err.message;
+  } catch {
+    $("councilorName").textContent = "Profil poslanca";
+    showError("Údaje sa nepodarilo načítať. Vráťte sa na zoznam a vyberte poslanca znova.");
+    return;
   }
+  const { terms, default_term_id: defaultTerm } = state.manifest;
+  if (!terms.includes(state.termId)) state.termId = defaultTerm;
+  fillTermSelect(terms, state.termId);
+  await loadTerm();
 }
 
 init();

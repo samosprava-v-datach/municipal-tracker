@@ -1,595 +1,315 @@
 import {
   $,
-  STATUS_LABELS,
+  BANDS,
+  bandOf,
+  barRow,
+  docLinks,
   downloadCsv,
   downloadJson,
   escapeHtml,
   fetchJson,
+  fillTermSelect,
   formatInt,
   formatPct,
   formatSkDate,
+  formatTerm,
   getParam,
-  joinCouncilorVotes,
+  groupName,
+  median,
   normalizeText,
+  outOf,
+  placeName,
+  plural,
   setParam,
+  showError,
+  voteDocLinks,
+  voteHeading,
+  wholePct,
+  wireTabs,
 } from "./common.js";
 
 const DATA_ROOT = "assets/data";
+const COUNCILORS_SHOWN = 15;
+const VOTES_PAGE = 10;
+const SESSIONS_PAGE = 10;
+// Same threshold as MIN_COMPARE_SESSIONS in site_data.py: fewer sessions say little about attendance.
+const MIN_SESSIONS = 5;
+const TOPICS = ["rozpočet", "parkovanie", "doprava", "plat", "dotácie", "nájom", "škola"];
 
 const state = {
   jurisdictions: [],
-  currentSlug: null,
-  manifest: null,
+  place: null,
+  terms: [],
   termId: null,
-  windowKey: "full",
-  absenceMode: "abs0n",
-  groupKey: "all",
-  search: "",
-  levelFilter: "all",
-  krajFilter: "all",
-  okresFilter: "all",
+  windowKey: getParam("window") === "180d" ? "180d" : "full",
+  absenceMode: getParam("absence") === "abs0" ? "abs0" : "abs0n",
   overview: null,
   sessions: [],
-  votesBundle: null,
-  topicSearch: "",
-  votesSortMode: "controversial",
-  votesVisibleLimit: 20,
+  votes: null,
+  topics: [],
+  tab: null,
+  search: "",
+  sort: "best",
+  group: "all",
+  band: null,
+  showAll: false,
+  pinnedSeat: null,
+  topic: "",
+  votesSort: "divided",
+  votesShown: VOTES_PAGE,
+  sessionsShown: SESSIONS_PAGE,
 };
 
-const QUICK_TOPICS = ["rozpočet", "parkovanie", "doprava", "plat", "dotácie", "nájom", "škola"];
+let loadSeq = 0;
+let selectTab;
 
-function percentile(sorted, p) {
-  if (!sorted.length) return null;
-  const idx = (sorted.length - 1) * p;
-  const lo = Math.floor(idx);
-  const hi = Math.ceil(idx);
-  if (lo === hi) return sorted[lo];
-  return sorted[lo] * (1 - (idx - lo)) + sorted[hi] * (idx - lo);
-}
+/* ---------- Cities and regions ---------- */
 
-function hashHue(text) {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i += 1) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return Math.abs(h) % 360;
-}
-
-function levelBadge(level) {
-  if (level === "region") return "VÚC";
-  if (level === "city") return "Mesto";
-  return "Obec";
-}
-
-function getFilteredJurisdictions() {
-  return state.jurisdictions.filter((j) => {
-    if (state.levelFilter !== "all" && j.level !== state.levelFilter) return false;
-    if (state.krajFilter !== "all" && j.kraj !== state.krajFilter) return false;
-    if (state.okresFilter !== "all" && (j.okres || "VÚC") !== state.okresFilter) return false;
-    return true;
-  });
-}
-
-function populateRegionFilters() {
-  const kraje = [...new Set(state.jurisdictions.map((j) => j.kraj).filter(Boolean))].sort((a, b) =>
-    a.localeCompare(b, "sk"),
-  );
-  const okresy = [
-    ...new Set(state.jurisdictions.map((j) => j.okres).filter(Boolean)),
-  ].sort((a, b) => a.localeCompare(b, "sk"));
-
-  const krajSel = $("krajFilter");
-  krajSel.innerHTML = `<option value="all">Všetky kraje</option>${kraje
-    .map((k) => `<option value="${escapeHtml(k)}">${escapeHtml(k)}</option>`)
-    .join("")}`;
-
-  const okresSel = $("okresFilter");
-  okresSel.innerHTML = `<option value="all">Všetky okresy</option>${okresy
-    .map((o) => `<option value="${escapeHtml(o)}">Okres ${escapeHtml(o)}</option>`)
-    .join("")}`;
-}
-
-function renderJurisdictionControls() {
-  const filtered = getFilteredJurisdictions();
-  const sel = $("jurisdictionSelect");
-  sel.innerHTML = filtered
-    .map((j) => {
-      const suffix = j.has_data ? "" : " (pripravujeme)";
-      return `<option value="${escapeHtml(j.slug)}" ${
-        j.slug === state.currentSlug ? "selected" : ""
-      }>${escapeHtml(j.name)}${suffix}</option>`;
-    })
-    .join("");
-
-  const pills = $("jurisdictionPills");
-  pills.innerHTML = filtered
-    .map((j) => {
-      const active = j.slug === state.currentSlug ? "active" : "";
-      const planned = j.has_data ? "" : "planned";
-      const tag = j.has_data ? levelBadge(j.level) : "Čoskoro";
-      return `<button type="button" class="jpill ${active} ${planned}" data-slug="${escapeHtml(
-        j.slug,
-      )}">${escapeHtml(j.name)} <span class="badge">${escapeHtml(tag)}</span></button>`;
-    })
-    .join("");
-
-  pills.querySelectorAll(".jpill").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      selectJurisdiction(btn.dataset.slug);
-    });
-  });
-}
-
-function getCurrentJurisdiction() {
-  return state.jurisdictions.find((j) => j.slug === state.currentSlug) || null;
-}
-
-async function selectJurisdiction(slug) {
-  state.currentSlug = slug;
-  state.groupKey = "all";
-  setParam("city", slug);
-  renderJurisdictionControls();
-
-  const j = getCurrentJurisdiction();
-  if (!j) return;
-
-  $("brandKicker").textContent = [
-    levelBadge(j.level),
-    j.okres ? `Okres ${j.okres}` : null,
-    j.kraj,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  $("pageTitle").textContent = `${j.name} — Dochádzka`;
-  $("pageTagline").textContent = j.body_name;
-  $("sourcePillWrap").innerHTML = `<a class="source-pill" href="${escapeHtml(
-    j.official_portal_url,
-  )}" target="_blank" rel="noopener">Oficiálny portál ↗</a>`;
-
-  $("groupSelectLabel").textContent = j.group_label || "Klub / Obvod";
-  $("tableGroupHeader").textContent = j.group_label || "Klub / Obvod";
-  $("groupPanelTitle").textContent = `${j.group_label || "Kluby / Obvody"}`;
-
+function placeRow(j) {
   if (!j.has_data) {
-    $("dashboardContent").style.display = "none";
-    $("selectedGroupBanner").style.display = "none";
-    $("plannedNotice").style.display = "block";
-    $("plannedNotice").innerHTML = `
-      <strong>${escapeHtml(j.name)} (${escapeHtml(j.body_name)})</strong> ešte nemá napojený zberač dát.<br />
-      Pre pridanie stačí implementovať <code>src/municipal_tracker/scrapers/${escapeHtml(
-        j.slug,
-      )}.py</code> s jednotným výstupným formátom.
-      <div style="margin-top:10px"><a href="${escapeHtml(
-        j.official_portal_url,
-      )}" target="_blank" rel="noopener">Pozrieť oficiálny portál samosprávy ↗</a></div>
-    `;
-    $("kpis").innerHTML = "";
-    $("meta").textContent = "Dáta pre túto samosprávu ešte nie sú zozbierané.";
-    ["termSelect", "windowSelect", "absenceSelect", "groupSelect"].forEach((id) => {
-      $(id).disabled = true;
-    });
+    return `<li><span class="bar-row bar-row-empty"><span class="bar-name">${escapeHtml(
+      placeName(j),
+    )}</span><span class="bar-note">Údaje pripravujeme</span></span></li>`;
+  }
+  const params = new URLSearchParams({ city: j.slug, term: j.summary.compare_term_id });
+  const current = j.slug === state.place?.slug;
+  return `<li><a class="bar-row" href="?${escapeHtml(params.toString())}" ${
+    current ? 'aria-current="true"' : ""
+  }>${barRow({ name: placeName(j), rate: j.summary.median_participation })}</a></li>`;
+}
+
+function placesNote() {
+  const terms = [
+    ...new Set(state.jurisdictions.filter((j) => j.has_data).map((j) => j.summary.compare_term_id)),
+  ];
+  return `Percentá ukazujú účasť typického poslanca na hlasovaniach v období ${terms
+    .map(formatTerm)
+    .join(", ")}.`;
+}
+
+function renderHome() {
+  const byName = [...state.jurisdictions].sort((a, b) => a.name.localeCompare(b.name, "sk"));
+  $("cityPlaces").innerHTML = byName.filter((j) => j.level !== "region").map(placeRow).join("");
+  $("regionPlaces").innerHTML = byName.filter((j) => j.level === "region").map(placeRow).join("");
+  $("placesNote").textContent = placesNote();
+  $("homeView").hidden = false;
+}
+
+function renderComparison() {
+  const rate = (j) => j.summary.median_participation;
+  $("compareNote").textContent = `${placesNote()} Zoradené od najvyššej účasti.`;
+  $("compareList").innerHTML = state.jurisdictions
+    .filter((j) => j.has_data)
+    .sort((a, b) => rate(b) - rate(a))
+    .map(placeRow)
+    .join("");
+}
+
+/* ---------- One city or region ---------- */
+
+async function openPlace() {
+  const j = state.place;
+  document.title = `${placeName(j)} | Samospráva Dochádzka`;
+  $("placeName").textContent = placeName(j);
+  $("placeBody").innerHTML = `${escapeHtml(j.body_name)}. <a href="${escapeHtml(
+    j.official_portal_url,
+  )}" target="_blank" rel="noopener">Oficiálna stránka</a>`;
+  $("placeView").hidden = false;
+  if (!j.has_data) {
+    showError(`Údaje pre ${placeName(j)} ešte pripravujeme. Vyberte si zatiaľ iné mesto alebo kraj.`);
     return;
   }
 
-  $("plannedNotice").style.display = "none";
-  $("dashboardContent").style.display = "block";
+  const manifest = await fetchJson(`${DATA_ROOT}/${j.slug}/manifest.json`);
+  state.terms = manifest.terms;
+  const requested = getParam("term");
+  state.termId = state.terms.includes(requested) ? requested : j.summary.compare_term_id;
+  fillTermSelect(state.terms, state.termId);
 
-  state.manifest = await fetchJson(`${DATA_ROOT}/${j.slug}/manifest.json`);
-  const terms = state.manifest.terms || [];
-  const urlTerm = getParam("term");
-  state.termId = terms.includes(urlTerm) ? urlTerm : state.manifest.default_term_id || terms[0];
-
-  const termSel = $("termSelect");
-  termSel.innerHTML = terms
-    .map(
-      (t) =>
-        `<option value="${escapeHtml(t)}" ${t === state.termId ? "selected" : ""}>${escapeHtml(
-          t,
-        )}</option>`,
-    )
-    .join("");
-  termSel.disabled = false;
-  $("windowSelect").disabled = false;
-  $("absenceSelect").disabled = false;
-  $("groupSelect").disabled = false;
-
-  await loadTermData();
+  const isDistrict = j.group_label.startsWith("Volebný obvod");
+  $("groupLabel").textContent = isDistrict ? "Volebný obvod" : "Klub";
+  $("groupHeading").textContent = isDistrict ? "Účasť podľa obvodov" : "Účasť podľa klubov";
+  renderComparison();
+  await loadTerm();
 }
 
-async function loadTermData() {
-  const slug = state.currentSlug;
-  const termId = state.termId;
-  state.votesVisibleLimit = 20;
-  const [overview, sessionsPayload, votesBundle] = await Promise.all([
-    fetchJson(
-      `${DATA_ROOT}/${slug}/terms/${termId}/overview_${state.windowKey}_${state.absenceMode}.json`,
-    ),
-    fetchJson(`${DATA_ROOT}/${slug}/terms/${termId}/sessions.json`),
-    fetchJson(`${DATA_ROOT}/${slug}/terms/${termId}/votes.json`).catch(() => ({
-      total_votes: 0,
-      contested_votes_count: 0,
-      votes: [],
-    })),
+async function loadTerm() {
+  const seq = ++loadSeq;
+  const root = `${DATA_ROOT}/${state.place.slug}/terms/${state.termId}`;
+  const [overview, sessions] = await Promise.all([
+    fetchJson(`${root}/overview_${state.windowKey}_${state.absenceMode}.json`),
+    fetchJson(`${root}/sessions.json`),
   ]);
+  if (seq !== loadSeq) return;
 
   state.overview = overview;
-  state.sessions = sessionsPayload.sessions || [];
-  state.votesBundle = votesBundle;
-  populateGroupSelect(overview.groups || []);
-  renderDashboard();
+  state.sessions = sessions.sessions;
+  state.pinnedSeat = null;
+  if (!overview.groups.some((g) => g.group_key === state.group)) state.group = "all";
+  $("pageError").hidden = true;
+  $("overview").hidden = false;
+  $("placeContent").hidden = false;
+  renderOverview();
+  renderTermNotice();
+  renderGroups();
+  renderCouncilors();
+  renderSessions();
+  if (state.tab === "hlasovania") loadVotes();
 }
 
-function populateGroupSelect(groups) {
-  const sel = $("groupSelect");
-  const current = state.groupKey;
-  sel.innerHTML = `<option value="all">Všetky</option>${groups
-    .map(
-      (g) =>
-        `<option value="${escapeHtml(g.group_key)}" ${
-          g.group_key === current ? "selected" : ""
-        }>${escapeHtml(g.group)} (${g.councilors_count})</option>`,
-    )
-    .join("")}`;
+function reload() {
+  loadTerm().catch(() =>
+    showError("Údaje sa nepodarilo načítať. Skontrolujte pripojenie a obnovte stránku."),
+  );
 }
 
-function getFilteredCouncilors() {
-  const all = state.overview?.councilors || [];
+function renderTermNotice() {
+  const el = $("termNotice");
+  const compareTerm = state.place.summary.compare_term_id;
+  const newest = state.terms[0];
+  const button = (term, label) =>
+    `<button type="button" class="button" data-term="${escapeHtml(term)}">${escapeHtml(label)}</button>`;
+  if (state.sessions.length < MIN_SESSIONS && compareTerm !== state.termId) {
+    el.innerHTML = `<p>Za toto obdobie máme zatiaľ iba ${plural(
+      state.sessions.length,
+      "zasadnutie",
+      "zasadnutia",
+      "zasadnutí",
+    )}. O dlhodobej účasti to veľa nepovie.</p>${button(
+      compareTerm,
+      `Zobraziť obdobie ${formatTerm(compareTerm)}`,
+    )}`;
+    el.hidden = false;
+  } else if (state.termId === compareTerm && newest !== compareTerm) {
+    el.innerHTML = `<p>Toto je predchádzajúce volebné obdobie. Nové zastupiteľstvo má za sebou ešte len prvé zasadnutia.</p>${button(
+      newest,
+      `Zobraziť nových poslancov`,
+    )}`;
+    el.hidden = false;
+  } else {
+    el.hidden = true;
+  }
+}
+
+function changeTerm(termId) {
+  state.termId = termId;
+  state.votes = null;
+  state.votesShown = VOTES_PAGE;
+  state.sessionsShown = SESSIONS_PAGE;
+  state.showAll = false;
+  $("termSelect").value = termId;
+  setParam("term", termId);
+  reload();
+}
+
+/* ---------- Council chamber ---------- */
+
+/** Seats of a half-circle chamber, ordered from its left end to its right end. */
+function seatPositions(count) {
+  const rows = count <= 32 ? 3 : count <= 56 ? 4 : 5;
+  const outer = 306;
+  const inner = 168;
+  const radii = Array.from({ length: rows }, (_, i) => inner + ((outer - inner) * i) / (rows - 1));
+  const total = radii.reduce((a, b) => a + b, 0);
+  const seats = [];
+  let used = 0;
+  let share = 0;
+  for (const r of radii) {
+    share += (count * r) / total;
+    const inRow = Math.round(share) - used;
+    used += inRow;
+    for (let i = 0; i < inRow; i += 1) {
+      const angle = Math.PI * (inRow === 1 ? 0.5 : i / (inRow - 1));
+      seats.push({ angle, r, x: 330 - r * Math.cos(angle), y: 328 - r * Math.sin(angle) });
+    }
+  }
+  const pitch = Math.min((outer - inner) / (rows - 1), (Math.PI * total) / count);
+  return { seats: seats.sort((a, b) => a.angle - b.angle || a.r - b.r), scale: Math.min(1.75, pitch / 32) };
+}
+
+function matchesFilters(c) {
   const q = normalizeText(state.search);
-  return all.filter((c) => {
-    if (state.groupKey !== "all" && c.group_key !== state.groupKey) return false;
-    if (q && !normalizeText(c.councilor_name).includes(q) && !normalizeText(c.group).includes(q)) {
-      return false;
-    }
-    return true;
-  });
+  return (
+    (state.group === "all" || c.group_key === state.group) &&
+    (!state.band || bandOf(c.participation_rate) === state.band) &&
+    (!q || normalizeText(`${c.councilor_name} ${c.group}`).includes(q))
+  );
 }
 
-function renderDashboard() {
+function renderChamber() {
+  const councilors = [...state.overview.councilors].sort(
+    (a, b) => a.participation_rate - b.participation_rate,
+  );
+  const { seats, scale } = seatPositions(councilors.length);
+  $("chamberSvg").innerHTML = councilors
+    .map((c, i) => {
+      const s = seats[i];
+      const turn = (s.angle * 180) / Math.PI - 90;
+      const classes = [
+        "seat",
+        `band-${bandOf(c.participation_rate)}`,
+        matchesFilters(c) ? "" : "seat-dim",
+        c.councilor_key === state.pinnedSeat ? "seat-pinned" : "",
+      ].join(" ");
+      return `<path class="${classes}" data-key="${escapeHtml(c.councilor_key)}"
+        transform="translate(${s.x.toFixed(1)} ${s.y.toFixed(1)}) rotate(${turn.toFixed(1)}) scale(${scale.toFixed(2)})"
+        d="M-12 8V-2A12 12 0 0 1 12-2V8A4 4 0 0 1 8 12H-8A4 4 0 0 1-12 8Z"/>`;
+    })
+    .join("");
+  renderChamberInfo(state.pinnedSeat);
+}
+
+function renderChamberInfo(key) {
+  const c = state.overview.councilors.find((x) => x.councilor_key === key);
+  $("chamberInfo").innerHTML = c
+    ? `<strong>${escapeHtml(c.councilor_name)}</strong>
+       <span>účasť ${formatPct(c.participation_rate)}</span>
+       <a href="${escapeHtml(profileUrl(c.councilor_key))}">Otvoriť profil</a>`
+    : `<strong>${plural(state.overview.councilors.length, "poslanec", "poslanci", "poslancov")}</strong>
+       <span>Vyberte kreslo a uvidíte, komu patrí</span>`;
+}
+
+function renderOverview() {
   const ov = state.overview;
-  if (!ov) return;
+  const rates = ov.councilors.map((c) => c.participation_rate);
+  const typical = median(rates);
+  $("headline").textContent =
+    typical === null
+      ? "V tomto období nie sú žiadne hlasovania."
+      : `Typický poslanec sa zúčastnil ${wholePct(typical)} zo 100 hlasovaní.`;
 
-  const councilors = getFilteredCouncilors();
-  renderKpis(ov, councilors);
-  renderSelectedGroupBanner();
-  renderRankings(councilors);
-  renderAllTable(councilors);
-  renderGroupBars(ov.groups || []);
-  renderTrendChart(ov.session_trends || []);
-  renderVotesExplorer();
-  renderSessions(state.sessions);
-  renderComparisonTable();
+  $("bandFilters").innerHTML = BANDS.map((b) => {
+    const count = rates.filter((r) => bandOf(r) === b.key).length;
+    return `<button type="button" class="band-filter" data-band="${b.key}" aria-pressed="${
+      state.band === b.key
+    }">
+      <span class="swatch band-${b.key}"></span>
+      <span class="band-count">${count}</span>
+      <span><strong>${b.label}</strong><br />${b.hint}</span>
+    </button>`;
+  }).join("");
+
+  const { from_date: from, to_date: to } = ov.window;
+  const dates = from === to ? formatSkDate(from) : `${formatSkDate(from)} až ${formatSkDate(to)}`;
+  $("overviewRange").textContent = `${plural(
+    ov.sessions_in_window,
+    "zasadnutie",
+    "zasadnutia",
+    "zasadnutí",
+  )}, ${plural(ov.total_votes_in_window, "hlasovanie", "hlasovania", "hlasovaní")} (${dates}). ${
+    state.absenceMode === "abs0n"
+      ? "Za neúčasť počítame aj to, keď bol poslanec v sále, ale nehlasoval."
+      : "Za neúčasť počítame iba to, keď poslanec nebol v sále."
+  } Kreslá sú zoradené podľa účasti, nie podľa skutočného sedenia.`;
+  renderChamber();
 }
 
-function renderTrendChart(trends) {
-  const el = $("trendChart");
-  if (!trends.length) {
-    el.innerHTML = `<div class="meta">Žiadne zasadnutia v zvolenom období.</div>`;
-    return;
-  }
+/* ---------- Councilors ---------- */
 
-  $("trendHint").textContent = `${trends.length} zasadnutí chronologicky (${
-    state.absenceMode === "abs0n" ? "režim 0 + N" : "režim iba 0"
-  })`;
-
-  const width = Math.max(560, trends.length * 36 + 64);
-  const height = 210;
-  const padLeft = 42;
-  const padRight = 16;
-  const padTop = 18;
-  const padBottom = 44;
-  const plotW = width - padLeft - padRight;
-  const plotH = height - padTop - padBottom;
-  const step = plotW / Math.max(1, trends.length);
-  const barW = Math.max(10, Math.min(28, step * 0.68));
-
-  const gridLines = [0, 0.25, 0.5, 0.75, 1]
-    .map((pct) => {
-      const y = padTop + plotH * (1 - pct);
-      return `
-        <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(
-          1,
-        )}" stroke="#e6e0d5" stroke-dasharray="${pct === 0 ? "none" : "3,3"}" />
-        <text x="${padLeft - 6}" y="${(y + 4).toFixed(
-          1,
-        )}" text-anchor="end" font-size="11" fill="#6b7d8f">${Math.round(pct * 100)}%</text>
-      `;
-    })
-    .join("");
-
-  const bars = trends
-    .map((t, i) => {
-      const rate = Math.max(0, Math.min(1, Number(t.participation_rate) || 0));
-      const bh = plotH * rate;
-      const x = padLeft + i * step + (step - barW) / 2;
-      const y = padTop + plotH - bh;
-      const color = rate >= 0.75 ? "#1e3a5f" : rate >= 0.55 ? "#b45309" : "#b71c1c";
-      const label = t.session_date ? t.session_date.slice(2, 10) : `#${i + 1}`;
-      const showLabel = trends.length <= 18 || i % Math.ceil(trends.length / 15) === 0;
-      const tip = `${formatSkDate(t.session_date)} — ${t.title}: ${formatPct(rate)} (${
-        t.votes_count
-      } hlasovaní)`;
-      return `
-        <g>
-          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(
-            1,
-          )}" height="${Math.max(2, bh).toFixed(1)}" rx="2" fill="${color}">
-            <title>${escapeHtml(tip)}</title>
-          </rect>
-          ${
-            showLabel
-              ? `<text x="${(x + barW / 2).toFixed(1)}" y="${
-                  height - 14
-                }" text-anchor="middle" font-size="10" fill="#6b7d8f">${escapeHtml(label)}</text>`
-              : ""
-          }
-        </g>
-      `;
-    })
-    .join("");
-
-  el.innerHTML = `
-    <div class="svg-scroll">
-      <svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Vývoj dochádzky po zasadnutiach">
-        ${gridLines}
-        ${bars}
-      </svg>
-    </div>
-  `;
-}
-
-function getFilteredExplorerVotes() {
-  const all = state.votesBundle?.votes || [];
-  const q = normalizeText(state.topicSearch);
-
-  let filtered = all.filter((v) => {
-    if (q) {
-      const hay = normalizeText(
-        `${v.agenda_item || ""} ${v.vote_title || ""} ${v.session_title || ""}`,
-      );
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  if (state.votesSortMode === "controversial") {
-    if (!q) {
-      const contested = filtered.filter((v) => (v.controversy_score || 0) > 0);
-      if (contested.length) filtered = contested;
-    }
-    filtered = [...filtered].sort(
-      (a, b) =>
-        (b.controversy_score || 0) - (a.controversy_score || 0) ||
-        (b.against_count || 0) - (a.against_count || 0) ||
-        String(b.session_date || "").localeCompare(String(a.session_date || "")),
-    );
-  } else if (state.votesSortMode === "against") {
-    filtered = [...filtered].sort(
-      (a, b) =>
-        (b.against_count || 0) - (a.against_count || 0) ||
-        (b.abstain_count || 0) - (a.abstain_count || 0) ||
-        String(b.session_date || "").localeCompare(String(a.session_date || "")),
-    );
-  } else {
-    filtered = [...filtered].sort(
-      (a, b) =>
-        String(b.session_date || "").localeCompare(String(a.session_date || "")) ||
-        (b.vote_number || 0) - (a.vote_number || 0),
-    );
-  }
-
-  return filtered;
-}
-
-function renderVotesExplorer() {
-  const chips = $("topicChips");
-  chips.innerHTML = QUICK_TOPICS.map(
-    (t) =>
-      `<button type="button" class="topic-chip ${
-        normalizeText(state.topicSearch) === normalizeText(t) ? "active" : ""
-      }" data-topic="${escapeHtml(t)}">${escapeHtml(t)}</button>`,
-  ).join("");
-  chips.querySelectorAll(".topic-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const t = btn.dataset.topic;
-      state.topicSearch = normalizeText(state.topicSearch) === normalizeText(t) ? "" : t;
-      $("topicSearchInput").value = state.topicSearch;
-      state.votesVisibleLimit = 20;
-      renderVotesExplorer();
-    });
-  });
-
-  const filtered = getFilteredExplorerVotes();
-  const totalInTerm = state.votesBundle?.total_votes || 0;
-  const contestedInTerm = state.votesBundle?.contested_votes_count || 0;
-  $("votesExplorerHint").textContent = `Zobrazených ${Math.min(
-    state.votesVisibleLimit,
-    filtered.length,
-  )} z ${filtered.length} (${contestedInTerm} sporných z ${totalInTerm} hlasovaní v období)`;
-
-  const list = $("votesExplorerList");
-  if (!filtered.length) {
-    list.innerHTML = `<div class="meta">Žiadne hlasovania nezodpovedajú hľadaniu.</div>`;
-    $("votesLoadMoreWrap").style.display = "none";
-    return;
-  }
-
-  const slice = filtered.slice(0, state.votesVisibleLimit);
-  list.innerHTML = slice
-    .map((v) => {
-      const f = v.for_count || 0;
-      const a = v.against_count || 0;
-      const ab = v.abstain_count || 0;
-      const active = Math.max(1, f + a + ab);
-      const pFor = ((f / active) * 100).toFixed(1);
-      const pAgainst = ((a / active) * 100).toFixed(1);
-      const pAbstain = ((ab / active) * 100).toFixed(1);
-
-      const isGeneric = normalizeText(v.vote_title) === "hlasovanie";
-      const headline = v.agenda_item || v.vote_title;
-      const subVote =
-        v.agenda_item && !isGeneric
-          ? `<div class="vote-sub-label">Hlasovanie: <strong>${escapeHtml(v.vote_title)}</strong></div>`
-          : "";
-
-      const renderMiniCouncilors = (arr, label, cls) => {
-        if (!arr || !arr.length) return "";
-        const links = arr
-          .slice(0, 8)
-          .map(
-            (c) =>
-              `<a href="${escapeHtml(councilorProfileUrl(c.key))}">${escapeHtml(c.name)}</a>`,
-          )
-          .join(", ");
-        const extra = arr.length > 8 ? ` +${arr.length - 8} ďalších` : "";
-        return `<div class="dissent-line"><span class="status-pill ${cls}">${label} (${arr.length})</span> ${links}${extra}</div>`;
-      };
-
-      const docLinks = [
-        `<a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener">Hlasovanie ↗</a>`,
-        v.material_url
-          ? `<a href="${escapeHtml(v.material_url)}" target="_blank" rel="noopener">Materiál PDF</a>`
-          : "",
-        v.minutes_url
-          ? `<a href="${escapeHtml(v.minutes_url)}" target="_blank" rel="noopener">Zápisnica</a>`
-          : "",
-        v.resolutions_url
-          ? `<a href="${escapeHtml(v.resolutions_url)}" target="_blank" rel="noopener">Uznesenia</a>`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("");
-
-      return `
-        <div class="vote-card">
-          <div class="vote-card-head">
-            <div>
-              <a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener"><strong>${escapeHtml(
-                headline,
-              )}</strong></a>
-              ${subVote}
-              <div class="rank-sub">${formatSkDate(v.session_date)} · ${escapeHtml(
-                v.session_title,
-              )}</div>
-            </div>
-            <div class="vote-counts-pills">
-              <span class="status-pill status-ZA">ZA ${f}</span>
-              <span class="status-pill status-PROTI">PROTI ${a}</span>
-              <span class="status-pill status-ZDRZAL_SA">ZDRŽAL SA ${ab}</span>
-            </div>
-          </div>
-          <div class="split-bar" title="ZA: ${f}, PROTI: ${a}, ZDRŽAL SA: ${ab}">
-            <div class="split-for" style="width:${pFor}%"></div>
-            <div class="split-against" style="width:${pAgainst}%"></div>
-            <div class="split-abstain" style="width:${pAbstain}%"></div>
-          </div>
-          ${renderMiniCouncilors(v.against_councilors, "PROTI", "status-PROTI")}
-          ${renderMiniCouncilors(v.abstain_councilors, "ZDRŽAL SA", "status-ZDRZAL_SA")}
-          <div class="vote-doc-links">${docLinks}</div>
-        </div>
-      `;
-    })
-    .join("");
-
-  if (filtered.length > state.votesVisibleLimit) {
-    $("votesLoadMoreWrap").style.display = "flex";
-    $("votesLoadMoreBtn").textContent = `Zobraziť ďalšie (${
-      filtered.length - state.votesVisibleLimit
-    } zostáva)`;
-  } else {
-    $("votesLoadMoreWrap").style.display = "none";
-  }
-}
-
-function renderComparisonTable() {
-  const active = state.jurisdictions.filter((j) => j.has_data && j.summary);
-  const tbody = $("comparisonBody");
-  tbody.innerHTML = active
-    .map((j) => {
-      const s = j.summary;
-      const isCurrent = j.slug === state.currentSlug;
-      return `
-        <tr data-slug="${escapeHtml(j.slug)}" class="${isCurrent ? "active-row" : ""}">
-          <td><strong>${escapeHtml(j.name)}</strong></td>
-          <td>${escapeHtml(levelBadge(j.level))}</td>
-          <td>${escapeHtml(j.kraj)}</td>
-          <td>${escapeHtml(s.compare_term_id || s.default_term_id)}</td>
-          <td class="num"><strong>${formatPct(s.median_participation)}</strong></td>
-          <td class="num">${formatPct(s.avg_participation)}</td>
-          <td class="num">${formatInt(s.compare_sessions)}</td>
-          <td class="num">${formatInt(s.compare_votes)}</td>
-        </tr>
-      `;
-    })
-    .join("");
-
-  tbody.querySelectorAll("tr").forEach((tr) => {
-    tr.addEventListener("click", () => {
-      selectJurisdiction(tr.dataset.slug);
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    });
-  });
-}
-
-function renderKpis(ov, councilors) {
-  const rates = councilors
-    .map((c) => c.participation_rate)
-    .filter((v) => typeof v === "number")
-    .sort((a, b) => a - b);
-  const median = percentile(rates, 0.5);
-  const avg = rates.length ? rates.reduce((a, b) => a + b, 0) / rates.length : null;
-  const best = rates.length ? rates[rates.length - 1] : null;
-  const worst = rates.length ? rates[0] : null;
-
-  const items = [
-    { label: "Hlasovania", value: formatInt(ov.total_votes_in_window) },
-    { label: "Zasadnutia", value: formatInt(ov.sessions_in_window) },
-    { label: "Medián účasti", value: formatPct(median) },
-    { label: "Najlepšia účasť", value: formatPct(best) },
-    { label: "Najhoršia účasť", value: formatPct(worst) },
-  ];
-
-  $("kpis").innerHTML = items
-    .map(
-      (it) =>
-        `<div class="kpi"><div class="kpi-label">${escapeHtml(
-          it.label,
-        )}</div><div class="kpi-value">${escapeHtml(it.value)}</div></div>`,
-    )
-    .join("");
-
-  const win = ov.window || {};
-  const rangeStr =
-    win.from_date && win.to_date
-      ? `${formatSkDate(win.from_date)} – ${formatSkDate(win.to_date)}`
-      : "—";
-  const avgStr = avg !== null ? ` · Priemer: ${formatPct(avg)}` : "";
-  $("meta").textContent = `Obdobie dát: ${rangeStr} · Poslancov vo výbere: ${councilors.length}${avgStr}`;
-}
-
-function renderSelectedGroupBanner() {
-  const banner = $("selectedGroupBanner");
-  if (state.groupKey === "all") {
-    banner.style.display = "none";
-    return;
-  }
-  const grp = (state.overview?.groups || []).find((g) => g.group_key === state.groupKey);
-  banner.style.display = "flex";
-  banner.innerHTML = `
-    <span>Filtrované podľa: <strong>${escapeHtml(grp?.group || state.groupKey)}</strong></span>
-    <button type="button" id="clearGroupBtn">Zrušiť filter</button>
-  `;
-  $("clearGroupBtn").addEventListener("click", () => {
-    state.groupKey = "all";
-    $("groupSelect").value = "all";
-    renderDashboard();
-  });
-}
-
-function councilorProfileUrl(councilorKey) {
+function profileUrl(key) {
   const params = new URLSearchParams({
-    city: state.currentSlug,
-    id: councilorKey,
+    city: state.place.slug,
+    id: key,
     term: state.termId,
     window: state.windowKey,
     absence: state.absenceMode,
@@ -597,398 +317,456 @@ function councilorProfileUrl(councilorKey) {
   return `councilor/?${params.toString()}`;
 }
 
-function renderRankList(containerId, rows, isBottom) {
-  const el = $(containerId);
-  if (!rows.length) {
-    el.innerHTML = `<div class="meta">Žiadni poslanci nezodpovedajú filtru.</div>`;
-    return;
-  }
-  el.innerHTML = rows
-    .map(
-      (c, idx) => `
-      <a class="rank-row" href="${escapeHtml(councilorProfileUrl(c.councilor_key))}">
-        <div class="rank-num">${idx + 1}.</div>
-        <div style="min-width:0">
-          <div class="rank-name">${escapeHtml(c.councilor_name)}</div>
-          <div class="rank-sub">${escapeHtml(c.group)}</div>
-        </div>
-        <div class="rank-metric">
-          <div class="rank-pct ${isBottom ? "low" : ""}">${formatPct(c.participation_rate)}</div>
-          <div class="rank-abs">${formatInt(c.absences)} abs. / ${formatInt(c.total_votes)}</div>
-        </div>
-      </a>
-    `,
-    )
-    .join("");
+function filteredCouncilors() {
+  const byName = (a, b) => a.councilor_name.localeCompare(b.councilor_name, "sk");
+  const compare = {
+    best: (a, b) => b.participation_rate - a.participation_rate || byName(a, b),
+    worst: (a, b) => a.participation_rate - b.participation_rate || byName(a, b),
+    name: byName,
+  }[state.sort];
+  return state.overview.councilors.filter(matchesFilters).sort(compare);
 }
 
-function renderRankings(councilors) {
-  const top = [...councilors]
-    .sort(
-      (a, b) =>
-        b.participation_rate - a.participation_rate ||
-        a.councilor_name.localeCompare(b.councilor_name, "sk"),
-    )
-    .slice(0, 10);
-
-  const bottom = [...councilors]
-    .sort(
-      (a, b) =>
-        a.participation_rate - b.participation_rate ||
-        b.absences - a.absences ||
-        a.councilor_name.localeCompare(b.councilor_name, "sk"),
-    )
-    .slice(0, 10);
-
-  renderRankList("topList", top, false);
-  renderRankList("bottomList", bottom, true);
-}
-
-function renderAllTable(councilors) {
-  $("allCountHint").textContent = `${councilors.length} poslancov (kliknutím otvoríte profil a všetky hlasovania)`;
-  const tbody = $("allCouncilorsBody");
-  tbody.innerHTML = councilors
-    .map(
-      (c) => `
-      <tr data-href="${escapeHtml(councilorProfileUrl(c.councilor_key))}">
-        <td><a class="table-name-link" href="${escapeHtml(
-          councilorProfileUrl(c.councilor_key),
-        )}"><strong>${escapeHtml(c.councilor_name)}</strong></a></td>
-        <td>${escapeHtml(c.group)}</td>
-        <td class="num"><strong>${formatPct(c.participation_rate)}</strong></td>
-        <td class="num">${formatInt(c.total_votes)}</td>
-        <td class="num">${formatInt(c.votes_for)}</td>
-        <td class="num">${formatInt(c.votes_against)}</td>
-        <td class="num">${formatInt(c.votes_abstain)}</td>
-        <td class="num">${formatInt(c.votes_not_voting)}</td>
-        <td class="num">${formatInt(c.votes_absent)}</td>
-      </tr>
-    `,
-    )
-    .join("");
-
-  tbody.querySelectorAll("tr").forEach((tr) => {
-    tr.addEventListener("click", (e) => {
-      if (e.target.closest("a")) return;
-      window.location.href = tr.dataset.href;
-    });
-  });
-}
-
-function renderGroupBars(groups) {
-  const el = $("groupBars");
-  if (!groups.length) {
-    el.innerHTML = `<div class="meta">Žiadne dáta.</div>`;
-    return;
-  }
-  el.innerHTML = groups
-    .map((g) => {
-      const pct = Math.max(0, Math.min(100, (g.participation_rate || 0) * 100));
-      const hue = hashHue(g.group_key);
-      const active = state.groupKey === g.group_key ? "active" : "";
-      return `
-        <button type="button" class="club-bar-row ${active}" data-group="${escapeHtml(
-          g.group_key,
-        )}">
-          <div class="club-left">
-            <span class="dot" style="--h:${hue}"></span>
-            <span class="club-name">${escapeHtml(g.group)} (${g.councilors_count})</span>
-          </div>
-          <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(
-            1,
-          )}%;--h:${hue}"></div></div>
-          <div class="club-pct">${formatPct(g.participation_rate)}</div>
-        </button>
-      `;
-    })
-    .join("");
-
-  el.querySelectorAll(".club-bar-row").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.dataset.group;
-      state.groupKey = state.groupKey === key ? "all" : key;
-      $("groupSelect").value = state.groupKey;
-      renderDashboard();
-    });
-  });
-}
-
-function renderSessions(sessions) {
-  $("sessionsHint").textContent = `${sessions.length} zasadnutí s hlasovaniami`;
-  const el = $("sessionsList");
-  if (!sessions.length) {
-    el.innerHTML = `<div class="meta">Žiadne zasadnutia s hlasovaniami v tomto období.</div>`;
-    return;
-  }
-  el.innerHTML = sessions
-    .slice(0, 25)
-    .map((s) => {
-      const links = [
-        `<a href="${escapeHtml(s.source_url)}" target="_blank" rel="noopener">Hlasovania ↗</a>`,
-        s.minutes_url
-          ? `<a href="${escapeHtml(s.minutes_url)}" target="_blank" rel="noopener">Zápisnica</a>`
-          : "",
-        s.resolutions_url
-          ? `<a href="${escapeHtml(s.resolutions_url)}" target="_blank" rel="noopener">Uznesenia</a>`
-          : "",
-        s.video_url
-          ? `<a href="${escapeHtml(s.video_url)}" target="_blank" rel="noopener">Video</a>`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("");
-
-      return `
-        <div class="session-row">
-          <div>
-            <div class="session-title">${escapeHtml(s.title)}</div>
-            <div class="session-meta">${formatSkDate(s.session_date)} · ${formatInt(
-              s.votes_count,
-            )} hlasovaní</div>
-          </div>
-          <div class="session-links">${links}</div>
-        </div>
-      `;
-    })
-    .join("");
-}
-
-async function openCouncilorModal(councilorKey) {
-  const dlg = $("councilorDialog");
-  $("modalTitle").textContent = "Načítavam…";
-  $("modalSub").textContent = "";
-  $("modalBody").innerHTML = `<div class="meta">Načítavam detail hlasovaní…</div>`;
-  dlg.showModal();
-
-  try {
-    const detail = await fetchJson(
-      `${DATA_ROOT}/${state.currentSlug}/terms/${state.termId}/councilors/${councilorKey}.json`,
+function councilorNote(c) {
+  const parts = [groupName(c.group)];
+  // Councilors who joined late or left early have records only from a part of the term
+  if (c.total_votes < state.overview.total_votes_in_window * 0.9) {
+    parts.push(
+      `záznam iba ${outOf(c.total_votes)} ${c.total_votes === 1 ? "hlasovania" : "hlasovaní"}`,
     );
-    const ovRow = (state.overview?.councilors || []).find((c) => c.councilor_key === councilorKey);
-    $("modalTitle").textContent = detail.councilor_name;
-    $("modalSub").textContent = `${detail.group} · Obdobie ${detail.term_id}${
-      ovRow ? ` · Účasť: ${formatPct(ovRow.participation_rate)}` : ""
-    }`;
+  }
+  return parts.filter(Boolean).join(", ");
+}
 
-    const counts = detail.counts || {};
-    const breakdownHtml = ["ZA", "PROTI", "ZDRZAL_SA", "NEHLASOVAL", "NEPRITOMNY"]
-      .map(
-        (code) => `
-        <div class="kpi">
-          <div class="kpi-label">${escapeHtml(STATUS_LABELS[code])}</div>
-          <div class="kpi-value">${formatInt(counts[code] ?? 0)}</div>
-        </div>
-      `,
-      )
-      .join("");
+function renderCouncilors() {
+  const rows = filteredCouncilors();
+  const shown = state.showAll ? rows : rows.slice(0, COUNCILORS_SHOWN);
+  const filtered = state.group !== "all" || state.band || state.search;
+  $("councilorCount").textContent = rows.length
+    ? plural(rows.length, "poslanec", "poslanci", "poslancov")
+    : "Tomuto výberu nezodpovedá žiadny poslanec.";
+  $("clearFilters").hidden = !filtered;
+  $("councilorList").innerHTML = shown
+    .map(
+      (c) =>
+        `<li><a class="bar-row" href="${escapeHtml(profileUrl(c.councilor_key))}">${barRow({
+          name: c.councilor_name,
+          note: councilorNote(c),
+          rate: c.participation_rate,
+        })}</a></li>`,
+    )
+    .join("");
+  $("showAllCouncilors").hidden = shown.length === rows.length;
+  $("showAllCouncilors").textContent = `Zobraziť všetkých ${formatInt(rows.length)}`;
 
-    const votesHtml = (detail.recent_votes || [])
-      .map((v) => {
-        const isGeneric = normalizeText(v.vote_title) === "hlasovanie";
-        const headline = v.agenda_item || v.vote_title;
-        const subVote =
-          v.agenda_item && !isGeneric
-            ? `<div class="vote-sub-label">Hlasovanie: <strong>${escapeHtml(v.vote_title)}</strong></div>`
-            : "";
-        const docLinks = [
-          `<a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener">Hlasovanie ↗</a>`,
-          v.material_url
-            ? `<a href="${escapeHtml(v.material_url)}" target="_blank" rel="noopener">Materiál PDF</a>`
-            : "",
-          v.minutes_url
-            ? `<a href="${escapeHtml(v.minutes_url)}" target="_blank" rel="noopener">Zápisnica</a>`
-            : "",
-          v.resolutions_url
-            ? `<a href="${escapeHtml(v.resolutions_url)}" target="_blank" rel="noopener">Uznesenia</a>`
-            : "",
+  $("councilorTable").innerHTML = rows
+    .map(
+      (c) => `<tr>
+        <th scope="row"><a href="${escapeHtml(profileUrl(c.councilor_key))}">${escapeHtml(c.councilor_name)}</a></th>
+        <td class="num">${formatPct(c.participation_rate)}</td>
+        ${[
+          c.total_votes,
+          c.votes_for,
+          c.votes_against,
+          c.votes_abstain,
+          c.votes_not_voting,
+          c.votes_absent,
         ]
-          .filter(Boolean)
-          .join("");
-        return `
-        <div class="vote-log-row">
-          <div class="meta">${formatSkDate(v.session_date)}</div>
-          <div style="min-width:0">
-            <a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener"><strong>${escapeHtml(
-              headline,
-            )}</strong></a>
-            ${subVote}
-            <div class="rank-sub">${escapeHtml(v.session_title)}</div>
-            <div class="vote-doc-links">${docLinks}</div>
-          </div>
-          <div><span class="status-pill status-${escapeHtml(v.status)}">${escapeHtml(
-            STATUS_LABELS[v.status] || v.status,
-          )}</span></div>
-        </div>
-      `;
-      })
-      .join("");
+          .map((n) => `<td class="num">${formatInt(n)}</td>`)
+          .join("")}
+      </tr>`,
+    )
+    .join("");
+}
 
-    $("modalBody").innerHTML = `
-      <div class="breakdown-grid">${breakdownHtml}</div>
-      <div class="panel-head" style="margin-top:8px">
-        <h2 style="font-size:19px">Posledné hlasovania</h2>
-        <div class="hint">Kliknutím otvoríte oficiálny záznam na webe samosprávy</div>
-      </div>
-      <div class="vote-log">${votesHtml}</div>
-    `;
-  } catch (err) {
-    $("modalBody").innerHTML = `<div class="meta">Nepodarilo sa načítať detail: ${escapeHtml(
-      err.message,
-    )}</div>`;
+function renderGroups() {
+  const groups = state.overview.groups;
+  const useful = groups.length > 1;
+  const name = (g) => groupName(g.group) || "Neuvedené";
+  $("groupField").hidden = !useful;
+  $("groupSection").hidden = !useful;
+  $("groupSelect").innerHTML = `<option value="all">Všetky</option>${groups
+    .map((g) => `<option value="${escapeHtml(g.group_key)}">${escapeHtml(name(g))}</option>`)
+    .join("")}`;
+  $("groupSelect").value = state.group;
+  $("groupList").innerHTML = groups
+    .map(
+      (g) =>
+        `<li><button type="button" class="bar-row" data-group="${escapeHtml(
+          g.group_key,
+        )}" aria-pressed="${state.group === g.group_key}">${barRow({
+          name: name(g),
+          note: plural(g.councilors_count, "poslanec", "poslanci", "poslancov"),
+          rate: g.participation_rate,
+        })}</button></li>`,
+    )
+    .join("");
+}
+
+function applyFilters() {
+  state.showAll = false;
+  for (const btn of $("bandFilters").children) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.band === state.band));
+  }
+  for (const btn of $("groupList").querySelectorAll("button")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.group === state.group));
+  }
+  $("groupSelect").value = state.group;
+  renderChamber();
+  renderCouncilors();
+}
+
+/* ---------- Votes ---------- */
+
+async function loadVotes() {
+  if (state.votes) {
+    renderVotes();
+    return;
+  }
+  const { termId } = state;
+  $("votesCount").textContent = "Načítavam hlasovania…";
+  $("votesList").innerHTML = "";
+  $("votesMore").hidden = true;
+  $("votesDownload").hidden = true;
+  try {
+    const bundle = await fetchJson(`${DATA_ROOT}/${state.place.slug}/terms/${termId}/votes.json`);
+    if (termId !== state.termId) return;
+    state.votes = bundle.votes;
+    // Suggest only topics that find something in this place and term
+    state.topics = TOPICS.filter((t) => state.votes.some((v) => matchesTopic(v, t)));
+    $("votesDownload").hidden = false;
+    renderVotes();
+  } catch {
+    if (termId !== state.termId) return;
+    $("votesCount").textContent =
+      "Hlasovania sa nepodarilo načítať. Skontrolujte pripojenie a obnovte stránku.";
   }
 }
+
+function matchesTopic(v, topic) {
+  return normalizeText(`${v.agenda_item || ""} ${v.vote_title} ${v.session_title}`).includes(
+    normalizeText(topic),
+  );
+}
+
+function filteredVotes() {
+  let votes = state.votes.filter((v) => matchesTopic(v, state.topic));
+  const newest = (a, b) =>
+    b.session_date.localeCompare(a.session_date) || (b.vote_number || 0) - (a.vote_number || 0);
+  if (state.votesSort === "divided") {
+    const divided = votes.filter((v) => v.controversy_score > 0);
+    if (!state.topic && divided.length) votes = divided;
+    return votes.sort(
+      (a, b) =>
+        b.controversy_score - a.controversy_score ||
+        b.against_count - a.against_count ||
+        newest(a, b),
+    );
+  }
+  if (state.votesSort === "against") {
+    return votes.sort(
+      (a, b) =>
+        b.against_count - a.against_count || b.abstain_count - a.abstain_count || newest(a, b),
+    );
+  }
+  return votes.sort(newest);
+}
+
+function voteCard(v) {
+  const { heading, context } = voteHeading(v);
+  const counts = [
+    ["ZA", "Za", v.for_count],
+    ["PROTI", "Proti", v.against_count],
+    ["ZDRZAL_SA", "Zdržali sa", v.abstain_count],
+  ];
+  const people = (label, list) =>
+    list.length
+      ? `<p><strong>${label}:</strong> ${list
+          .map((c) => `<a href="${escapeHtml(profileUrl(c.key))}">${escapeHtml(c.name)}</a>`)
+          .join(", ")}</p>`
+      : "";
+  const dissent =
+    people("Proti", v.against_councilors) + people("Zdržali sa", v.abstain_councilors);
+  return `<li class="vote">
+    <h3>${escapeHtml(heading)}</h3>
+    ${context ? `<p>${escapeHtml(context)}</p>` : ""}
+    <p class="muted">${formatSkDate(v.session_date)}, ${escapeHtml(v.session_title)}</p>
+    <div class="split-bar" aria-hidden="true">${counts
+      .map(([code, , n]) => `<span class="status-bg-${code}" style="flex-grow:${n}"></span>`)
+      .join("")}</div>
+    <ul class="vote-counts">${counts
+      .map(
+        ([code, label, n]) =>
+          `<li><span class="swatch status-bg-${code}"></span>${label} <strong>${n}</strong></li>`,
+      )
+      .join("")}<li>Nehlasovali <strong>${v.not_voting_count}</strong></li><li>Neprítomní <strong>${
+        v.absent_count
+      }</strong></li></ul>
+    ${dissent ? `<details><summary>Kto nehlasoval za</summary>${dissent}</details>` : ""}
+    <p class="doc-links">${voteDocLinks(v)}</p>
+  </li>`;
+}
+
+function renderVotes() {
+  $("topicChips").innerHTML = state.topics
+    .map(
+      (t) =>
+        `<button type="button" class="chip" aria-pressed="${
+          normalizeText(state.topic) === normalizeText(t)
+        }">${escapeHtml(t)}</button>`,
+    )
+    .join("");
+  const votes = filteredVotes();
+  $("votesCount").textContent = votes.length
+    ? `${plural(votes.length, "hlasovanie", "hlasovania", "hlasovaní")}${
+        state.votesSort === "divided" && !state.topic ? ", pri ktorých sa poslanci nezhodli" : ""
+      }`
+    : "Nenašli sme žiadne hlasovanie. Skúste iné alebo kratšie slovo.";
+  $("votesList").innerHTML = votes.slice(0, state.votesShown).map(voteCard).join("");
+  $("votesMore").hidden = votes.length <= state.votesShown;
+  $("votesMore").textContent = `Zobraziť ďalšie (zostáva ${formatInt(votes.length - state.votesShown)})`;
+}
+
+/* ---------- Sessions ---------- */
+
+function renderSessions() {
+  const trends = state.overview.session_trends;
+  $("trendChart").innerHTML = trends.length
+    ? `<div class="trend" aria-hidden="true">${trends
+        .map(
+          (t) =>
+            `<span class="trend-slot" title="${escapeHtml(
+              `${formatSkDate(t.session_date)}: účasť ${formatPct(t.participation_rate)}`,
+            )}"><span class="band-${bandOf(t.participation_rate)}" style="height:${(
+              t.participation_rate * 100
+            ).toFixed(1)}%"></span></span>`,
+        )
+        .join("")}</div>
+      <div class="trend-dates muted"><span>${formatSkDate(trends[0].session_date)}</span>${
+        trends.length > 1 ? `<span>${formatSkDate(trends.at(-1).session_date)}</span>` : ""
+      }</div>`
+    : `<p>V tomto období nie sú žiadne zasadnutia.</p>`;
+
+  const rates = new Map(trends.map((t) => [t.session_id, t.participation_rate]));
+  $("sessionsList").innerHTML = state.sessions
+    .slice(0, state.sessionsShown)
+    .map((s) => {
+      const rate = rates.get(s.session_id);
+      return `<li>
+        <h3>${escapeHtml(s.title)}</h3>
+        <p class="muted">${formatSkDate(s.session_date)}, ${plural(
+          s.votes_count,
+          "hlasovanie",
+          "hlasovania",
+          "hlasovaní",
+        )}${rate === undefined ? "" : `, účasť ${formatPct(rate)}`}</p>
+        <p class="doc-links">${docLinks([
+          [s.source_url, "Oficiálny záznam"],
+          [s.minutes_url, "Zápisnica"],
+          [s.resolutions_url, "Uznesenia"],
+          [s.video_url, "Video"],
+        ])}</p>
+      </li>`;
+    })
+    .join("");
+  const left = state.sessions.length - state.sessionsShown;
+  $("sessionsMore").hidden = left <= 0;
+  $("sessionsMore").textContent = `Zobraziť ďalšie (zostáva ${formatInt(left)})`;
+}
+
+/* ---------- Downloads ---------- */
+
+function exportCouncilorsCsv() {
+  downloadCsv(
+    `${state.place.slug}_${state.termId}_councilors.csv`,
+    ["poslanec", "klub_obvod", "ucast_pct", "hlasovania", "za", "proti", "zdrzal_sa", "nehlasoval", "nepritomny"],
+    filteredCouncilors().map((c) => [
+      c.councilor_name,
+      c.group,
+      (c.participation_rate * 100).toFixed(2),
+      c.total_votes,
+      c.votes_for,
+      c.votes_against,
+      c.votes_abstain,
+      c.votes_not_voting,
+      c.votes_absent,
+    ]),
+  );
+}
+
+function exportVotesCsv() {
+  downloadCsv(
+    `${state.place.slug}_${state.termId}_votes.csv`,
+    [
+      "datum",
+      "zasadnutie",
+      "bod_programu",
+      "hlasovanie",
+      "za",
+      "proti",
+      "zdrzal_sa",
+      "nehlasoval",
+      "nepritomny",
+      "kontroverznost",
+      "zdroj_url",
+    ],
+    filteredVotes().map((v) => [
+      v.session_date,
+      v.session_title,
+      v.agenda_item || "",
+      v.vote_title,
+      v.for_count,
+      v.against_count,
+      v.abstain_count,
+      v.not_voting_count,
+      v.absent_count,
+      v.controversy_score,
+      v.source_url,
+    ]),
+  );
+}
+
+/* ---------- Events ---------- */
 
 function wireEvents() {
-  $("levelFilter").addEventListener("change", (e) => {
-    state.levelFilter = e.target.value;
-    renderJurisdictionControls();
-  });
-  $("krajFilter").addEventListener("change", (e) => {
-    state.krajFilter = e.target.value;
-    renderJurisdictionControls();
-  });
-  $("okresFilter").addEventListener("change", (e) => {
-    state.okresFilter = e.target.value;
-    renderJurisdictionControls();
-  });
-  $("jurisdictionSelect").addEventListener("change", (e) => {
-    selectJurisdiction(e.target.value);
+  $("termSelect").addEventListener("change", (e) => changeTerm(e.target.value));
+  $("termNotice").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-term]");
+    if (btn) changeTerm(btn.dataset.term);
   });
 
-  $("termSelect").addEventListener("change", (e) => {
-    state.termId = e.target.value;
-    setParam("term", state.termId);
-    loadTermData();
+  $("absenceCheck").checked = state.absenceMode === "abs0n";
+  $("absenceCheck").addEventListener("change", (e) => {
+    state.absenceMode = e.target.checked ? "abs0n" : "abs0";
+    setParam("absence", e.target.checked ? null : "abs0");
+    reload();
   });
-  $("windowSelect").addEventListener("change", (e) => {
-    state.windowKey = e.target.value;
-    loadTermData();
+  $("windowCheck").checked = state.windowKey === "180d";
+  $("windowCheck").addEventListener("change", (e) => {
+    state.windowKey = e.target.checked ? "180d" : "full";
+    setParam("window", e.target.checked ? "180d" : null);
+    reload();
   });
-  $("absenceSelect").addEventListener("change", (e) => {
-    state.absenceMode = e.target.value;
-    loadTermData();
+
+  const seatKey = (e) => e.target.closest(".seat")?.dataset.key;
+  $("chamberSvg").addEventListener("pointerover", (e) => {
+    if (e.pointerType === "mouse") renderChamberInfo(seatKey(e) ?? state.pinnedSeat);
+  });
+  $("chamberSvg").addEventListener("pointerleave", () => renderChamberInfo(state.pinnedSeat));
+  $("chamberSvg").addEventListener("click", (e) => {
+    state.pinnedSeat = seatKey(e) ?? null;
+    renderChamber();
+  });
+
+  $("bandFilters").addEventListener("click", (e) => {
+    const key = e.target.closest("[data-band]")?.dataset.band;
+    if (!key) return;
+    state.band = state.band === key ? null : key;
+    applyFilters();
+    selectTab("poslanci");
+  });
+  $("groupList").addEventListener("click", (e) => {
+    const key = e.target.closest("[data-group]")?.dataset.group;
+    if (!key) return;
+    state.group = state.group === key ? "all" : key;
+    applyFilters();
+    $("panel-poslanci").scrollIntoView();
   });
   $("groupSelect").addEventListener("change", (e) => {
-    state.groupKey = e.target.value;
-    renderDashboard();
+    state.group = e.target.value;
+    applyFilters();
   });
   $("searchInput").addEventListener("input", (e) => {
     state.search = e.target.value;
-    renderDashboard();
+    applyFilters();
+  });
+  $("sortSelect").addEventListener("change", (e) => {
+    state.sort = e.target.value;
+    renderCouncilors();
+  });
+  $("clearFilters").addEventListener("click", () => {
+    state.search = "";
+    state.group = "all";
+    state.band = null;
+    $("searchInput").value = "";
+    applyFilters();
+    $("searchInput").focus();
+  });
+  $("showAllCouncilors").addEventListener("click", () => {
+    state.showAll = true;
+    renderCouncilors();
   });
 
-  $("topicSearchInput").addEventListener("input", (e) => {
-    state.topicSearch = e.target.value;
-    state.votesVisibleLimit = 20;
-    renderVotesExplorer();
+  $("topicInput").addEventListener("input", (e) => {
+    state.topic = e.target.value.trim();
+    state.votesShown = VOTES_PAGE;
+    if (state.votes) renderVotes();
   });
-  $("votesSortMode").addEventListener("change", (e) => {
-    state.votesSortMode = e.target.value;
-    state.votesVisibleLimit = 20;
-    renderVotesExplorer();
+  $("topicChips").addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip");
+    if (!chip) return;
+    const index = [...$("topicChips").children].indexOf(chip);
+    state.topic = chip.getAttribute("aria-pressed") === "true" ? "" : state.topics[index];
+    $("topicInput").value = state.topic;
+    state.votesShown = VOTES_PAGE;
+    renderVotes();
+    $("topicChips").children[index].focus();
   });
-  $("votesLoadMoreBtn").addEventListener("click", () => {
-    state.votesVisibleLimit += 20;
-    renderVotesExplorer();
+  $("votesSort").addEventListener("change", (e) => {
+    state.votesSort = e.target.value;
+    state.votesShown = VOTES_PAGE;
+    if (state.votes) renderVotes();
+  });
+  $("votesMore").addEventListener("click", () => {
+    state.votesShown += VOTES_PAGE;
+    renderVotes();
+  });
+  $("sessionsMore").addEventListener("click", () => {
+    state.sessionsShown += SESSIONS_PAGE;
+    renderSessions();
   });
 
-  $("exportCouncilorsCsv").addEventListener("click", () => {
-    const rows = getFilteredCouncilors();
-    downloadCsv(
-      `${state.currentSlug}_${state.termId}_councilors.csv`,
-      [
-        "poslanec",
-        "klub_obvod",
-        "ucast_pct",
-        "hlasovania",
-        "za",
-        "proti",
-        "zdrzal_sa",
-        "nehlasoval",
-        "nepritomny",
-      ],
-      rows.map((c) => [
-        c.councilor_name,
-        c.group,
-        ((c.participation_rate || 0) * 100).toFixed(2),
-        c.total_votes,
-        c.votes_for,
-        c.votes_against,
-        c.votes_abstain,
-        c.votes_not_voting,
-        c.votes_absent,
-      ]),
-    );
-  });
-  $("exportCouncilorsJson").addEventListener("click", () => {
-    downloadJson(`${state.currentSlug}_${state.termId}_councilors.json`, {
-      jurisdiction: state.currentSlug,
+  $("exportCouncilorsCsv").addEventListener("click", exportCouncilorsCsv);
+  $("exportCouncilorsJson").addEventListener("click", () =>
+    downloadJson(`${state.place.slug}_${state.termId}_councilors.json`, {
+      jurisdiction: state.place.slug,
       term_id: state.termId,
       window: state.windowKey,
       absence_mode: state.absenceMode,
-      councilors: getFilteredCouncilors(),
-    });
-  });
-
-  $("exportVotesCsv").addEventListener("click", () => {
-    const rows = getFilteredExplorerVotes();
-    downloadCsv(
-      `${state.currentSlug}_${state.termId}_votes.csv`,
-      [
-        "datum",
-        "zasadnutie",
-        "bod_programu",
-        "hlasovanie",
-        "za",
-        "proti",
-        "zdrzal_sa",
-        "nehlasoval",
-        "nepritomny",
-        "kontroverznost",
-        "zdroj_url",
-      ],
-      rows.map((v) => [
-        v.session_date,
-        v.session_title,
-        v.agenda_item || "",
-        v.vote_title,
-        v.for_count,
-        v.against_count,
-        v.abstain_count,
-        v.not_voting_count,
-        v.absent_count,
-        v.controversy_score,
-        v.source_url,
-      ]),
-    );
-  });
-  $("exportVotesJson").addEventListener("click", () => {
-    downloadJson(`${state.currentSlug}_${state.termId}_votes.json`, {
-      jurisdiction: state.currentSlug,
+      councilors: filteredCouncilors(),
+    }),
+  );
+  $("exportVotesCsv").addEventListener("click", exportVotesCsv);
+  $("exportVotesJson").addEventListener("click", () =>
+    downloadJson(`${state.place.slug}_${state.termId}_votes.json`, {
+      jurisdiction: state.place.slug,
       term_id: state.termId,
-      votes: getFilteredExplorerVotes(),
-    });
-  });
-
-  $("modalClose").addEventListener("click", () => $("councilorDialog").close());
-  $("councilorDialog").addEventListener("click", (e) => {
-    if (e.target === $("councilorDialog")) $("councilorDialog").close();
-  });
+      votes: filteredVotes(),
+    }),
+  );
 }
 
 async function init() {
-  wireEvents();
   try {
     const index = await fetchJson(`${DATA_ROOT}/jurisdictions.json`);
-    state.jurisdictions = index.jurisdictions || [];
-    populateRegionFilters();
-
-    const requested = getParam("city");
-    const valid = state.jurisdictions.some((j) => j.slug === requested);
-    const initialSlug = valid ? requested : index.default_jurisdiction || "trnava";
-    await selectJurisdiction(initialSlug);
-  } catch (err) {
-    $("meta").textContent = `Chyba pri načítaní dát: ${err.message}. Spustite najprv build_site_data.py.`;
+    state.jurisdictions = index.jurisdictions;
+    state.place = state.jurisdictions.find((j) => j.slug === getParam("city")) || null;
+    if (state.place) {
+      wireEvents();
+      selectTab = wireTabs((key) => {
+        state.tab = key;
+        // During start-up loadTerm() loads the votes once the term is known
+        if (key === "hlasovania" && state.overview) loadVotes();
+      });
+      selectTab(getParam("tab"));
+      await openPlace();
+    } else {
+      renderHome();
+    }
+    // The help section moves down once the content above it is rendered
+    if (window.location.hash === "#ako") $("ako").scrollIntoView();
+  } catch {
+    showError("Údaje sa nepodarilo načítať. Skontrolujte pripojenie a obnovte stránku.");
   }
 }
 
