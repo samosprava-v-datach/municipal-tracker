@@ -426,6 +426,13 @@ def build_site_data(
             continue
 
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        terms = [str(t) for t in meta.get("terms", []) if t]
+        if not terms or int(meta.get("councilor_votes_total") or 0) == 0:
+            entry["has_data"] = False
+            entry["summary"] = None
+            jurisdictions_index.append(entry)
+            continue
+
         cv_df = pl.read_ndjson(
             proc_dir / "councilor_votes.jsonl",
             schema_overrides={

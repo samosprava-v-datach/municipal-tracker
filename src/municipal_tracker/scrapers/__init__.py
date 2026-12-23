@@ -3,21 +3,29 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..registry import get_jurisdiction
+from .banska_bystrica import BanskaBystricaScraper
 from .base import BaseScraper
 from .bratislava import BratislavaScraper
 from .bsk import BskScraper
 from .kosice import KosiceScraper
+from .nitra import NitraScraper
+from .presov import PresovScraper
 from .trencin import TrencinScraper
 from .trnava import TrnavaScraper
 from .ttsk import TtskScraper
+from .zilina import ZilinaScraper
 
 SCRAPER_CLASSES: dict[str, type[BaseScraper]] = {
+    "banska-bystrica": BanskaBystricaScraper,
     "bratislava": BratislavaScraper,
     "bsk": BskScraper,
     "kosice": KosiceScraper,
+    "nitra": NitraScraper,
+    "presov": PresovScraper,
     "trencin": TrencinScraper,
     "trnava": TrnavaScraper,
     "ttsk": TtskScraper,
+    "zilina": ZilinaScraper,
 }
 
 

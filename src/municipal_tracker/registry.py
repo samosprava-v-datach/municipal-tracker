@@ -76,9 +76,9 @@ JURISDICTIONS: dict[str, Jurisdiction] = {
         level="city",
         okres="Nitra",
         kraj="Nitriansky kraj",
-        official_portal_url="https://nitra.sk/mestske-zastupitelstvo/",
+        official_portal_url="https://nitra.sk/mestske-zastupitelstvo-2026-2030/",
         group_label="Poslanecký klub",
-        status="planned",
+        status="active",
     ),
     "zilina": Jurisdiction(
         slug="zilina",
@@ -89,7 +89,7 @@ JURISDICTIONS: dict[str, Jurisdiction] = {
         kraj="Žilinský kraj",
         official_portal_url="https://zilina.sk/mesto-zilina/sprava-mesta/volene-organy/poslanci/mestske-zastupitelstvo/",
         group_label="Poslanecký klub",
-        status="planned",
+        status="active",
     ),
     "banska-bystrica": Jurisdiction(
         slug="banska-bystrica",
@@ -100,7 +100,7 @@ JURISDICTIONS: dict[str, Jurisdiction] = {
         kraj="Banskobystrický kraj",
         official_portal_url="https://egov.banskabystrica.sk/Default.aspx?NavigationState=261:0:&F144112005=1",
         group_label="Poslanecký klub",
-        status="planned",
+        status="active",
     ),
     "presov": Jurisdiction(
         slug="presov",
@@ -109,9 +109,9 @@ JURISDICTIONS: dict[str, Jurisdiction] = {
         level="city",
         okres="Prešov",
         kraj="Prešovský kraj",
-        official_portal_url="https://www.presov.sk/materialy-a-hlasovania.html",
+        official_portal_url="https://presov.digitalnemesto.sk/zastupitelstvo/#mesto-presov/sk/view-zastupitelstvo-zasadnutia",
         group_label="Poslanecký klub",
-        status="planned",
+        status="active",
     ),
 }
 
