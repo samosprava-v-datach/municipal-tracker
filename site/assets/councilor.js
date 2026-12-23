@@ -1,6 +1,8 @@
 import {
   $,
   STATUS_LABELS,
+  downloadCsv,
+  downloadJson,
   escapeHtml,
   fetchJson,
   formatInt,
@@ -214,9 +216,56 @@ function renderSessionAttendance(windowVotes) {
   });
 }
 
-function renderVoteLog(windowVotes) {
+function renderAlignment() {
+  const align = state.detail?.alignment;
+  const alliesEl = $("alliesList");
+  const oppEl = $("opponentsList");
+
+  if (!align || !align.contested_votes_total) {
+    alliesEl.innerHTML = `<div class="meta">Nedostatok sporných hlasovaní v tomto období.</div>`;
+    oppEl.innerHTML = `<div class="meta">Nedostatok sporných hlasovaní v tomto období.</div>`;
+    return;
+  }
+
+  $("alliesHint").textContent = `Na základe ${align.contested_votes_total} sporných hlasovaní`;
+  $("opponentsHint").textContent = `Min. ${align.min_shared_votes || 1} spoločných sporných hlasovaní`;
+
+  const renderPeerList = (el, peers, isOpp) => {
+    if (!peers || !peers.length) {
+      el.innerHTML = `<div class="meta">Žiadni poslanci nespĺňajú minimum spoločných hlasovaní.</div>`;
+      return;
+    }
+    el.innerHTML = peers
+      .map((p, idx) => {
+        const href = `?city=${encodeURIComponent(state.city)}&id=${encodeURIComponent(
+          p.councilor_key,
+        )}&term=${encodeURIComponent(state.termId)}&window=${encodeURIComponent(
+          state.windowKey,
+        )}&absence=${encodeURIComponent(state.absenceMode)}`;
+        return `
+          <a class="rank-row" href="${escapeHtml(href)}">
+            <div class="rank-num">${idx + 1}.</div>
+            <div style="min-width:0">
+              <div class="rank-name">${escapeHtml(p.councilor_name)}</div>
+              <div class="rank-sub">${escapeHtml(p.group)}</div>
+            </div>
+            <div class="rank-metric">
+              <div class="rank-pct ${isOpp ? "low" : ""}">${formatPct(p.agreement_rate)}</div>
+              <div class="rank-abs">${p.same_votes} / ${p.shared_votes} zhoda</div>
+            </div>
+          </a>
+        `;
+      })
+      .join("");
+  };
+
+  renderPeerList(alliesEl, align.allies, false);
+  renderPeerList(oppEl, align.opponents, true);
+}
+
+function getFilteredLogVotes(windowVotes) {
   const q = normalizeText(state.search);
-  const filtered = windowVotes.filter((v) => {
+  return windowVotes.filter((v) => {
     if (state.statusFilter !== "all" && v.status !== state.statusFilter) return false;
     const skey = v.session_id || `${v.session_date}-${v.session_title}`;
     if (state.sessionFilter !== "all" && skey !== state.sessionFilter) return false;
@@ -228,6 +277,10 @@ function renderVoteLog(windowVotes) {
     }
     return true;
   });
+}
+
+function renderVoteLog(windowVotes) {
+  const filtered = getFilteredLogVotes(windowVotes);
 
   $("votesCountHint").textContent = `Zobrazených ${Math.min(
     state.visibleLimit,
@@ -295,6 +348,7 @@ function renderVoteLog(windowVotes) {
 function renderAll() {
   const windowVotes = getWindowFilteredVotes();
   renderHeaderAndKpis(windowVotes);
+  renderAlignment();
   renderSessionAttendance(windowVotes);
   renderVoteLog(windowVotes);
 }
@@ -356,6 +410,31 @@ function wireEvents() {
   $("loadMoreBtn").addEventListener("click", () => {
     state.visibleLimit += PAGE_SIZE;
     renderVoteLog(getWindowFilteredVotes());
+  });
+  $("exportProfileCsv").addEventListener("click", () => {
+    const rows = getFilteredLogVotes(getWindowFilteredVotes());
+    downloadCsv(
+      `${state.city}_${state.termId}_${state.councilorKey}_votes.csv`,
+      ["datum", "zasadnutie", "bod_programu", "hlasovanie", "stav", "zdroj_url", "material_url"],
+      rows.map((v) => [
+        v.session_date,
+        v.session_title,
+        v.agenda_item || "",
+        v.vote_title,
+        STATUS_LABELS[v.status] || v.status,
+        v.source_url,
+        v.material_url || "",
+      ]),
+    );
+  });
+  $("exportProfileJson").addEventListener("click", () => {
+    downloadJson(`${state.city}_${state.termId}_${state.councilorKey}_votes.json`, {
+      jurisdiction: state.city,
+      term_id: state.termId,
+      councilor_name: state.detail?.councilor_name,
+      group: state.detail?.group,
+      votes: getFilteredLogVotes(getWindowFilteredVotes()),
+    });
   });
 }
 

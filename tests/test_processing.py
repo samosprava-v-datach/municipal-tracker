@@ -118,3 +118,16 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
     # Kramár: 1 NEHLASOVAL + 1 NEPRITOMNY -> 0.0 under abs0n, 0.5 under abs0
     assert by_name_0n["Kramár Branislav"]["participation_rate"] == 0.0
     assert by_name_0["Kramár Branislav"]["participation_rate"] == 0.5
+
+    # Session trends & votes bundle & cross-city summary
+    assert len(ov_abs0n["session_trends"]) == 1
+    assert ov_abs0n["session_trends"][0]["session_date"] == "2025-09-16"
+
+    votes_bundle = json.loads(
+        (site_out / "trnava" / "terms" / "2022-2026" / "votes.json").read_text(encoding="utf-8")
+    )
+    assert votes_bundle["total_votes"] == 2
+
+    trnava_idx = next(j for j in index["jurisdictions"] if j["slug"] == "trnava")
+    assert trnava_idx["summary"]["median_participation"] == 0.5
+    assert trnava_idx["summary"]["compare_term_id"] == "2022-2026"

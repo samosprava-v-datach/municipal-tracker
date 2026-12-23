@@ -787,6 +787,125 @@ select:focus {
   margin-top: 14px;
 }
 
+.export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.export-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.export-btn:hover {
+  border-color: var(--bg-dark);
+  background: #ffffff;
+}
+
+.trend-chart-wrap {
+  width: 100%;
+}
+
+.svg-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.vote-explorer-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.topic-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.topic-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.topic-chip:hover,
+.topic-chip.active {
+  background: var(--bg-dark);
+  color: #ffffff;
+  border-color: var(--bg-dark);
+}
+
+.votes-explorer-list {
+  display: grid;
+  gap: 10px;
+}
+
+.vote-card {
+  padding: 12px 14px;
+  border: 1px solid #ece7dd;
+  border-radius: 4px;
+  background: var(--bg);
+  display: grid;
+  gap: 8px;
+}
+
+.vote-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.vote-counts-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.split-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e6e0d5;
+}
+
+.split-for {
+  background: #2e7d32;
+}
+
+.split-against {
+  background: #b71c1c;
+}
+
+.split-abstain {
+  background: #d97706;
+}
+
+.dissent-line {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.data-table tbody tr.active-row {
+  background: #edf2f8;
+}
+
 .about-body p {
   margin: 0 0 10px;
   color: var(--text-secondary);

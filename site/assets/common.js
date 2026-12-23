@@ -65,3 +65,41 @@ export const STATUS_LABELS = {
   NEHLASOVAL: "NEHLASOVAL",
   NEPRITOMNY: "NEPRÍTOMNÝ",
 };
+
+function csvCell(value) {
+  const s = String(value ?? "");
+  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+    return `"${s.replaceAll('"', '""')}"`;
+  }
+  return s;
+}
+
+export function downloadCsv(filename, headers, rows) {
+  const lines = [
+    headers.map(csvCell).join(","),
+    ...rows.map((r) => r.map(csvCell).join(",")),
+  ];
+  // UTF-8 BOM ensures Excel opens Slovak diacritics properly
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+    type: "text/csv;charset=utf-8;",
+  });
+  triggerDownload(filename, blob);
+}
+
+export function downloadJson(filename, payload) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: "application/json;charset=utf-8;",
+  });
+  triggerDownload(filename, blob);
+}
+
+function triggerDownload(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

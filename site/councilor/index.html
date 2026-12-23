@@ -62,6 +62,24 @@
         <div class="breakdown-grid" id="breakdownGrid"></div>
       </section>
 
+      <div class="home-grid" style="margin-top: 16px" id="alignmentGrid">
+        <section class="panel-a">
+          <div class="panel-head">
+            <h2>Najčastejšie hlasuje rovnako</h2>
+            <div class="hint" id="alliesHint">Zhoda na nejednomyseľných hlasovaniach</div>
+          </div>
+          <div class="rank-list" id="alliesList"></div>
+        </section>
+
+        <section class="panel-a">
+          <div class="panel-head">
+            <h2>Najčastejšie hlasuje odlišne</h2>
+            <div class="hint" id="opponentsHint">Najnižšia zhoda na sporných hlasovaniach</div>
+          </div>
+          <div class="rank-list" id="opponentsList"></div>
+        </section>
+      </div>
+
       <section class="panel-a" style="margin-top: 16px">
         <div class="panel-head">
           <h2>Účasť po zasadnutiach</h2>
@@ -72,8 +90,14 @@
 
       <section class="panel-a" style="margin-top: 16px">
         <div class="panel-head">
-          <h2>Všetky hlasovania</h2>
-          <div class="hint" id="votesCountHint"></div>
+          <div>
+            <h2>Všetky hlasovania</h2>
+            <div class="hint" id="votesCountHint"></div>
+          </div>
+          <div class="export-actions">
+            <button type="button" class="export-btn" id="exportProfileCsv">Export CSV</button>
+            <button type="button" class="export-btn" id="exportProfileJson">Export JSON</button>
+          </div>
         </div>
 
         <div class="vote-filters">

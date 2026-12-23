@@ -1,6 +1,8 @@
 import {
   $,
   STATUS_LABELS,
+  downloadCsv,
+  downloadJson,
   escapeHtml,
   fetchJson,
   formatInt,
@@ -27,7 +29,13 @@ const state = {
   okresFilter: "all",
   overview: null,
   sessions: [],
+  votesBundle: null,
+  topicSearch: "",
+  votesSortMode: "controversial",
+  votesVisibleLimit: 20,
 };
+
+const QUICK_TOPICS = ["rozpočet", "parkovanie", "doprava", "plat", "dotácie", "nájom", "škola"];
 
 function percentile(sorted, p) {
   if (!sorted.length) return null;
@@ -191,15 +199,22 @@ async function selectJurisdiction(slug) {
 async function loadTermData() {
   const slug = state.currentSlug;
   const termId = state.termId;
-  const [overview, sessionsPayload] = await Promise.all([
+  state.votesVisibleLimit = 20;
+  const [overview, sessionsPayload, votesBundle] = await Promise.all([
     fetchJson(
       `${DATA_ROOT}/${slug}/terms/${termId}/overview_${state.windowKey}_${state.absenceMode}.json`,
     ),
     fetchJson(`${DATA_ROOT}/${slug}/terms/${termId}/sessions.json`),
+    fetchJson(`${DATA_ROOT}/${slug}/terms/${termId}/votes.json`).catch(() => ({
+      total_votes: 0,
+      contested_votes_count: 0,
+      votes: [],
+    })),
   ]);
 
   state.overview = overview;
   state.sessions = sessionsPayload.sessions || [];
+  state.votesBundle = votesBundle;
   populateGroupSelect(overview.groups || []);
   renderDashboard();
 }
@@ -239,7 +254,280 @@ function renderDashboard() {
   renderRankings(councilors);
   renderAllTable(councilors);
   renderGroupBars(ov.groups || []);
+  renderTrendChart(ov.session_trends || []);
+  renderVotesExplorer();
   renderSessions(state.sessions);
+  renderComparisonTable();
+}
+
+function renderTrendChart(trends) {
+  const el = $("trendChart");
+  if (!trends.length) {
+    el.innerHTML = `<div class="meta">Žiadne zasadnutia v zvolenom období.</div>`;
+    return;
+  }
+
+  $("trendHint").textContent = `${trends.length} zasadnutí chronologicky (${
+    state.absenceMode === "abs0n" ? "režim 0 + N" : "režim iba 0"
+  })`;
+
+  const width = Math.max(560, trends.length * 36 + 64);
+  const height = 210;
+  const padLeft = 42;
+  const padRight = 16;
+  const padTop = 18;
+  const padBottom = 44;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+  const step = plotW / Math.max(1, trends.length);
+  const barW = Math.max(10, Math.min(28, step * 0.68));
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1]
+    .map((pct) => {
+      const y = padTop + plotH * (1 - pct);
+      return `
+        <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${width - padRight}" y2="${y.toFixed(
+          1,
+        )}" stroke="#e6e0d5" stroke-dasharray="${pct === 0 ? "none" : "3,3"}" />
+        <text x="${padLeft - 6}" y="${(y + 4).toFixed(
+          1,
+        )}" text-anchor="end" font-size="11" fill="#6b7d8f">${Math.round(pct * 100)}%</text>
+      `;
+    })
+    .join("");
+
+  const bars = trends
+    .map((t, i) => {
+      const rate = Math.max(0, Math.min(1, Number(t.participation_rate) || 0));
+      const bh = plotH * rate;
+      const x = padLeft + i * step + (step - barW) / 2;
+      const y = padTop + plotH - bh;
+      const color = rate >= 0.75 ? "#1e3a5f" : rate >= 0.55 ? "#b45309" : "#b71c1c";
+      const label = t.session_date ? t.session_date.slice(2, 10) : `#${i + 1}`;
+      const showLabel = trends.length <= 18 || i % Math.ceil(trends.length / 15) === 0;
+      const tip = `${formatSkDate(t.session_date)} — ${t.title}: ${formatPct(rate)} (${
+        t.votes_count
+      } hlasovaní)`;
+      return `
+        <g>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(
+            1,
+          )}" height="${Math.max(2, bh).toFixed(1)}" rx="2" fill="${color}">
+            <title>${escapeHtml(tip)}</title>
+          </rect>
+          ${
+            showLabel
+              ? `<text x="${(x + barW / 2).toFixed(1)}" y="${
+                  height - 14
+                }" text-anchor="middle" font-size="10" fill="#6b7d8f">${escapeHtml(label)}</text>`
+              : ""
+          }
+        </g>
+      `;
+    })
+    .join("");
+
+  el.innerHTML = `
+    <div class="svg-scroll">
+      <svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="Vývoj dochádzky po zasadnutiach">
+        ${gridLines}
+        ${bars}
+      </svg>
+    </div>
+  `;
+}
+
+function getFilteredExplorerVotes() {
+  const all = state.votesBundle?.votes || [];
+  const q = normalizeText(state.topicSearch);
+
+  let filtered = all.filter((v) => {
+    if (q) {
+      const hay = normalizeText(
+        `${v.agenda_item || ""} ${v.vote_title || ""} ${v.session_title || ""}`,
+      );
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (state.votesSortMode === "controversial") {
+    if (!q) {
+      const contested = filtered.filter((v) => (v.controversy_score || 0) > 0);
+      if (contested.length) filtered = contested;
+    }
+    filtered = [...filtered].sort(
+      (a, b) =>
+        (b.controversy_score || 0) - (a.controversy_score || 0) ||
+        (b.against_count || 0) - (a.against_count || 0) ||
+        String(b.session_date || "").localeCompare(String(a.session_date || "")),
+    );
+  } else if (state.votesSortMode === "against") {
+    filtered = [...filtered].sort(
+      (a, b) =>
+        (b.against_count || 0) - (a.against_count || 0) ||
+        (b.abstain_count || 0) - (a.abstain_count || 0) ||
+        String(b.session_date || "").localeCompare(String(a.session_date || "")),
+    );
+  } else {
+    filtered = [...filtered].sort(
+      (a, b) =>
+        String(b.session_date || "").localeCompare(String(a.session_date || "")) ||
+        (b.vote_number || 0) - (a.vote_number || 0),
+    );
+  }
+
+  return filtered;
+}
+
+function renderVotesExplorer() {
+  const chips = $("topicChips");
+  chips.innerHTML = QUICK_TOPICS.map(
+    (t) =>
+      `<button type="button" class="topic-chip ${
+        normalizeText(state.topicSearch) === normalizeText(t) ? "active" : ""
+      }" data-topic="${escapeHtml(t)}">${escapeHtml(t)}</button>`,
+  ).join("");
+  chips.querySelectorAll(".topic-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = btn.dataset.topic;
+      state.topicSearch = normalizeText(state.topicSearch) === normalizeText(t) ? "" : t;
+      $("topicSearchInput").value = state.topicSearch;
+      state.votesVisibleLimit = 20;
+      renderVotesExplorer();
+    });
+  });
+
+  const filtered = getFilteredExplorerVotes();
+  const totalInTerm = state.votesBundle?.total_votes || 0;
+  const contestedInTerm = state.votesBundle?.contested_votes_count || 0;
+  $("votesExplorerHint").textContent = `Zobrazených ${Math.min(
+    state.votesVisibleLimit,
+    filtered.length,
+  )} z ${filtered.length} (${contestedInTerm} sporných z ${totalInTerm} hlasovaní v období)`;
+
+  const list = $("votesExplorerList");
+  if (!filtered.length) {
+    list.innerHTML = `<div class="meta">Žiadne hlasovania nezodpovedajú hľadaniu.</div>`;
+    $("votesLoadMoreWrap").style.display = "none";
+    return;
+  }
+
+  const slice = filtered.slice(0, state.votesVisibleLimit);
+  list.innerHTML = slice
+    .map((v) => {
+      const f = v.for_count || 0;
+      const a = v.against_count || 0;
+      const ab = v.abstain_count || 0;
+      const active = Math.max(1, f + a + ab);
+      const pFor = ((f / active) * 100).toFixed(1);
+      const pAgainst = ((a / active) * 100).toFixed(1);
+      const pAbstain = ((ab / active) * 100).toFixed(1);
+
+      const isGeneric = normalizeText(v.vote_title) === "hlasovanie";
+      const headline = v.agenda_item || v.vote_title;
+      const subVote =
+        v.agenda_item && !isGeneric
+          ? `<div class="vote-sub-label">Hlasovanie: <strong>${escapeHtml(v.vote_title)}</strong></div>`
+          : "";
+
+      const renderMiniCouncilors = (arr, label, cls) => {
+        if (!arr || !arr.length) return "";
+        const links = arr
+          .slice(0, 8)
+          .map(
+            (c) =>
+              `<a href="${escapeHtml(councilorProfileUrl(c.key))}">${escapeHtml(c.name)}</a>`,
+          )
+          .join(", ");
+        const extra = arr.length > 8 ? ` +${arr.length - 8} ďalších` : "";
+        return `<div class="dissent-line"><span class="status-pill ${cls}">${label} (${arr.length})</span> ${links}${extra}</div>`;
+      };
+
+      const docLinks = [
+        `<a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener">Hlasovanie ↗</a>`,
+        v.material_url
+          ? `<a href="${escapeHtml(v.material_url)}" target="_blank" rel="noopener">Materiál PDF</a>`
+          : "",
+        v.minutes_url
+          ? `<a href="${escapeHtml(v.minutes_url)}" target="_blank" rel="noopener">Zápisnica</a>`
+          : "",
+        v.resolutions_url
+          ? `<a href="${escapeHtml(v.resolutions_url)}" target="_blank" rel="noopener">Uznesenia</a>`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("");
+
+      return `
+        <div class="vote-card">
+          <div class="vote-card-head">
+            <div>
+              <a href="${escapeHtml(v.source_url)}" target="_blank" rel="noopener"><strong>${escapeHtml(
+                headline,
+              )}</strong></a>
+              ${subVote}
+              <div class="rank-sub">${formatSkDate(v.session_date)} · ${escapeHtml(
+                v.session_title,
+              )}</div>
+            </div>
+            <div class="vote-counts-pills">
+              <span class="status-pill status-ZA">ZA ${f}</span>
+              <span class="status-pill status-PROTI">PROTI ${a}</span>
+              <span class="status-pill status-ZDRZAL_SA">ZDRŽAL SA ${ab}</span>
+            </div>
+          </div>
+          <div class="split-bar" title="ZA: ${f}, PROTI: ${a}, ZDRŽAL SA: ${ab}">
+            <div class="split-for" style="width:${pFor}%"></div>
+            <div class="split-against" style="width:${pAgainst}%"></div>
+            <div class="split-abstain" style="width:${pAbstain}%"></div>
+          </div>
+          ${renderMiniCouncilors(v.against_councilors, "PROTI", "status-PROTI")}
+          ${renderMiniCouncilors(v.abstain_councilors, "ZDRŽAL SA", "status-ZDRZAL_SA")}
+          <div class="vote-doc-links">${docLinks}</div>
+        </div>
+      `;
+    })
+    .join("");
+
+  if (filtered.length > state.votesVisibleLimit) {
+    $("votesLoadMoreWrap").style.display = "flex";
+    $("votesLoadMoreBtn").textContent = `Zobraziť ďalšie (${
+      filtered.length - state.votesVisibleLimit
+    } zostáva)`;
+  } else {
+    $("votesLoadMoreWrap").style.display = "none";
+  }
+}
+
+function renderComparisonTable() {
+  const active = state.jurisdictions.filter((j) => j.has_data && j.summary);
+  const tbody = $("comparisonBody");
+  tbody.innerHTML = active
+    .map((j) => {
+      const s = j.summary;
+      const isCurrent = j.slug === state.currentSlug;
+      return `
+        <tr data-slug="${escapeHtml(j.slug)}" class="${isCurrent ? "active-row" : ""}">
+          <td><strong>${escapeHtml(j.name)}</strong></td>
+          <td>${escapeHtml(levelBadge(j.level))}</td>
+          <td>${escapeHtml(j.kraj)}</td>
+          <td>${escapeHtml(s.compare_term_id || s.default_term_id)}</td>
+          <td class="num"><strong>${formatPct(s.median_participation)}</strong></td>
+          <td class="num">${formatPct(s.avg_participation)}</td>
+          <td class="num">${formatInt(s.compare_sessions)}</td>
+          <td class="num">${formatInt(s.compare_votes)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("tr").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      selectJurisdiction(tr.dataset.slug);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
 }
 
 function renderKpis(ov, councilors) {
@@ -586,6 +874,99 @@ function wireEvents() {
   $("searchInput").addEventListener("input", (e) => {
     state.search = e.target.value;
     renderDashboard();
+  });
+
+  $("topicSearchInput").addEventListener("input", (e) => {
+    state.topicSearch = e.target.value;
+    state.votesVisibleLimit = 20;
+    renderVotesExplorer();
+  });
+  $("votesSortMode").addEventListener("change", (e) => {
+    state.votesSortMode = e.target.value;
+    state.votesVisibleLimit = 20;
+    renderVotesExplorer();
+  });
+  $("votesLoadMoreBtn").addEventListener("click", () => {
+    state.votesVisibleLimit += 20;
+    renderVotesExplorer();
+  });
+
+  $("exportCouncilorsCsv").addEventListener("click", () => {
+    const rows = getFilteredCouncilors();
+    downloadCsv(
+      `${state.currentSlug}_${state.termId}_councilors.csv`,
+      [
+        "poslanec",
+        "klub_obvod",
+        "ucast_pct",
+        "hlasovania",
+        "za",
+        "proti",
+        "zdrzal_sa",
+        "nehlasoval",
+        "nepritomny",
+      ],
+      rows.map((c) => [
+        c.councilor_name,
+        c.group,
+        ((c.participation_rate || 0) * 100).toFixed(2),
+        c.total_votes,
+        c.votes_for,
+        c.votes_against,
+        c.votes_abstain,
+        c.votes_not_voting,
+        c.votes_absent,
+      ]),
+    );
+  });
+  $("exportCouncilorsJson").addEventListener("click", () => {
+    downloadJson(`${state.currentSlug}_${state.termId}_councilors.json`, {
+      jurisdiction: state.currentSlug,
+      term_id: state.termId,
+      window: state.windowKey,
+      absence_mode: state.absenceMode,
+      councilors: getFilteredCouncilors(),
+    });
+  });
+
+  $("exportVotesCsv").addEventListener("click", () => {
+    const rows = getFilteredExplorerVotes();
+    downloadCsv(
+      `${state.currentSlug}_${state.termId}_votes.csv`,
+      [
+        "datum",
+        "zasadnutie",
+        "bod_programu",
+        "hlasovanie",
+        "za",
+        "proti",
+        "zdrzal_sa",
+        "nehlasoval",
+        "nepritomny",
+        "kontroverznost",
+        "zdroj_url",
+      ],
+      rows.map((v) => [
+        v.session_date,
+        v.session_title,
+        v.agenda_item || "",
+        v.vote_title,
+        v.for_count,
+        v.against_count,
+        v.abstain_count,
+        v.not_voting_count,
+        v.absent_count,
+        v.controversy_score,
+        v.source_url,
+      ]),
+    );
+  });
+  $("exportVotesJson").addEventListener("click", () => {
+    downloadJson(`${state.currentSlug}_${state.termId}_votes.json`, {
+      jurisdiction: state.currentSlug,
+      term_id: state.termId,
+      votes: getFilteredExplorerVotes(),
+    });
   });
 
   $("modalClose").addEventListener("click", () => $("councilorDialog").close());
