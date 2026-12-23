@@ -19,9 +19,150 @@ export function normalizeText(value) {
     .trim();
 }
 
+/** Whole percent; only a perfect record reads as 100 and only a zero record as 0. */
+export function wholePct(rate) {
+  if (rate <= 0 || rate >= 1) return Math.round(rate * 100);
+  return Math.min(99, Math.max(1, Math.round(rate * 100)));
+}
+
 export function formatPct(rate) {
   if (typeof rate !== "number" || !Number.isFinite(rate)) return "—";
-  return `${(rate * 100).toFixed(1)} %`;
+  return `${wholePct(rate)}\u00a0%`;
+}
+
+/** Slovak plural: 1 hlasovanie, 2–4 hlasovania, 5+ hlasovaní. */
+export function plural(n, one, few, many) {
+  const word = n === 1 ? one : n >= 2 && n <= 4 ? few : many;
+  return `${formatInt(n)}\u00a0${word}`;
+}
+
+/** Number with the preposition "z", or "zo" when its spoken form starts with s, š (zo 100, zo 7). */
+export function outOf(n) {
+  let lead = n;
+  while (lead >= 1000) lead = Math.floor(lead / 1000);
+  // 1 000 is spoken "tisíc", 100–199 "sto"
+  if (lead >= 200) lead = Math.floor(lead / 100);
+  else if (lead >= 20 && lead < 100) lead = Math.floor(lead / 10);
+  const zo = lead >= 100 || [4, 6, 7, 14, 16, 17].includes(lead);
+  return `${zo ? "zo" : "z"}\u00a0${formatInt(n)}`;
+}
+
+export function formatTerm(termId) {
+  return String(termId ?? "").replace("-", "\u2009–\u2009");
+}
+
+export function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+export const BANDS = [
+  { key: "high", min: 90, label: "Takmer vždy hlasujú", hint: "účasť 90 % a viac" },
+  { key: "mid", min: 70, label: "Väčšinou hlasujú", hint: "účasť 70 až 89 %" },
+  { key: "low", min: 0, label: "Často chýbajú", hint: "účasť menej ako 70 %" },
+];
+
+/** Band of the displayed percentage, so a row reading 90 % is never in the 70–89 % band. */
+export function bandOf(rate) {
+  return BANDS.find((b) => wholePct(rate) >= b.min).key;
+}
+
+/** Name of a club or district, or "" when the source does not state one. */
+export function groupName(group) {
+  return ["(nezaradený)", "(neuvedené)", "."].includes(group) ? "" : (group ?? "");
+}
+
+export function placeName(jurisdiction) {
+  return jurisdiction.name.replace(" (VÚC)", "");
+}
+
+/** Row content of a .bar-list item: name, optional note, bar and percentage. */
+export function barRow({ name, note = "", rate, band = bandOf(rate) }) {
+  return `
+    <span class="bar-name">${escapeHtml(name)}</span>
+    <span class="bar-value band-text-${band}">${formatPct(rate)}</span>
+    <span class="bar-track"><span class="bar-fill band-${band}" style="width:${(rate * 100).toFixed(1)}%"></span></span>
+    ${note ? `<span class="bar-note">${escapeHtml(note)}</span>` : ""}`;
+}
+
+/** Heading and context of a vote; sources often name the item only "Bod 5" or just number it. */
+export function voteHeading(vote) {
+  const agenda = vote.agenda_item || "";
+  const title = (vote.vote_title || "").replace(/\s*[-–—]\s*$/, "");
+  const generic = !title || normalizeText(title) === "hlasovanie";
+  if (/^\d+$/.test(title) && !agenda) {
+    return { heading: `Hlasovanie č. ${title} (v zázname bez názvu)`, context: "" };
+  }
+  if (!agenda) return { heading: title || "Hlasovanie bez názvu", context: "" };
+  if (generic || normalizeText(title) === normalizeText(agenda)) {
+    return { heading: agenda, context: "" };
+  }
+  if (/^bod\s+\S+$/i.test(agenda.trim())) return { heading: title, context: agenda };
+  return { heading: agenda, context: title };
+}
+
+export function docLinks(entries) {
+  return entries
+    .filter(([url]) => url)
+    .map(
+      ([url, label]) =>
+        `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(label)}</a>`,
+    )
+    .join("");
+}
+
+export function voteDocLinks(vote) {
+  return docLinks([
+    [vote.source_url, "Oficiálny záznam"],
+    [vote.material_url, "Materiál"],
+    [vote.minutes_url, "Zápisnica"],
+    [vote.resolutions_url, "Uznesenia"],
+  ]);
+}
+
+/** Wire the page's tab list; returns a function that selects a tab by its key (id "tab-<key>"). */
+export function wireTabs(onSelect) {
+  const tabs = [...document.querySelectorAll("[role=tab]")];
+  const keyOf = (tab) => tab.id.slice("tab-".length);
+  const select = (key) => {
+    const current = tabs.find((t) => keyOf(t) === key) || tabs[0];
+    for (const tab of tabs) {
+      const active = tab === current;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      $(tab.getAttribute("aria-controls")).hidden = !active;
+    }
+    setParam("tab", current === tabs[0] ? null : keyOf(current));
+    onSelect?.(keyOf(current));
+  };
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => select(keyOf(tab)));
+    tab.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      const next = tabs[(i + step + tabs.length) % tabs.length];
+      select(keyOf(next));
+      next.focus();
+    });
+  });
+  return select;
+}
+
+export function fillTermSelect(terms, termId) {
+  $("termSelect").innerHTML = terms
+    .map(
+      (t) =>
+        `<option value="${escapeHtml(t)}" ${t === termId ? "selected" : ""}>${escapeHtml(formatTerm(t))}</option>`,
+    )
+    .join("");
+  $("termField").hidden = false;
+}
+
+export function showError(message) {
+  $("pageError").textContent = message;
+  $("pageError").hidden = false;
 }
 
 export function formatInt(value) {
@@ -58,6 +199,15 @@ export function setParam(name, value) {
   window.history.replaceState(null, "", url.toString());
 }
 
+export const STATUS_TEXT = {
+  ZA: "Za",
+  PROTI: "Proti",
+  ZDRZAL_SA: "Zdržal sa",
+  NEHLASOVAL: "Nehlasoval",
+  NEPRITOMNY: "Neprítomný",
+};
+
+/** Labels used in downloaded files. */
 export const STATUS_LABELS = {
   ZA: "ZA",
   PROTI: "PROTI",
