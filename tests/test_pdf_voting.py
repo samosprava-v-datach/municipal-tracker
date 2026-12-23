@@ -3,7 +3,11 @@ from __future__ import annotations
 import pymupdf
 import pytest
 
-from municipal_tracker.scrapers.bbsk import parse_bbsk_vote_pdf
+from municipal_tracker.scrapers.bbsk import (
+    parse_bbsk_attendance_pdf,
+    parse_bbsk_show_of_hands_pdf,
+    parse_bbsk_vote_pdf,
+)
 from municipal_tracker.scrapers.nitra import parse_printed_dates
 from municipal_tracker.scrapers.pdf_voting import (
     parse_slovak_voting_pdf,
@@ -213,6 +217,67 @@ def test_bbsk_title_is_read_from_the_visible_header(stored_order: tuple[int, ...
     assert vote.title == "Správa za obdobie I. polroka 2023 — Návrh poslanca Jozefa Nováka"
     assert (vote.vote_number, vote.agenda_item) == (42, "Bod 16")
     assert ballots(vote) == {"Ferenc Auxt": "ZA"}
+
+
+def show_of_hands(present: int, za: int, proti: int = 0, zdrzalo: int = 0) -> bytes:
+    texts = [
+        "HLASOVANIE ZDVIHNUTÍM RUKY",
+        "HLASOVANIE Č.:",
+        ".......3...............",
+        "K bodu programu:",
+        "SCHVÁLENIE NÁVRHOV – POTVRDENIE ZLOŽENIA",
+        "SĽUBU",
+        *("POČET PRÍTOMNÝCH:", str(present), "ZA HLASOVALO:", str(za)),
+        *("PROTI HLASOVALO:", str(proti), "ZDRŽALO SA:", str(zdrzalo)),
+        "Pozn. neprítomní: p. Kaliská",
+    ]
+    return make_pdf([(70, 60 + 20 * i, text, False) for i, text in enumerate(texts)])
+
+
+def attendance_pdf(*rows: tuple[int, str, str]) -> bytes:
+    cells = [text for number, name, mark in rows for text in (str(number), name, mark)]
+    return make_pdf(
+        [(70, 60 + 20 * i, text, False) for i, text in enumerate(["Účasť", *cells, "P – prítomný"])]
+    )
+
+
+ATTENDANCE = {"JUDr. Tomáš Abel, PhD.": True, "Attila Halász": True, "Mgr. Elena Kaliská": False}
+
+
+def test_bbsk_attendance_list() -> None:
+    abel, halasz, kaliska = ATTENDANCE
+    pdf = attendance_pdf((1, abel, "P"), (2, halasz, "P"), (3, kaliska, "O"))
+    assert parse_bbsk_attendance_pdf(pdf) == ATTENDANCE
+    # A row that could not be read makes the list unusable
+    assert parse_bbsk_attendance_pdf(attendance_pdf((1, abel, "P"), (3, kaliska, "O"))) == {}
+
+
+def test_bbsk_unanimous_show_of_hands_gives_every_ballot() -> None:
+    vote, warnings = parse_bbsk_show_of_hands_pdf(
+        show_of_hands(present=2, za=2), ATTENDANCE, vote_id="v", source_url="u"
+    )
+    assert warnings == []
+    assert (vote.vote_number, vote.title) == (3, "SCHVÁLENIE NÁVRHOV – POTVRDENIE ZLOŽENIA SĽUBU")
+    assert ballots(vote) == {
+        "JUDr. Tomáš Abel, PhD.": "ZA",
+        "Attila Halász": "ZA",
+        "Mgr. Elena Kaliská": "NEPRITOMNY",
+    }
+
+
+@pytest.mark.parametrize(
+    ("pdf", "attendance"),
+    [
+        (show_of_hands(present=2, za=1, proti=1), ATTENDANCE),  # who was against is unknown
+        (show_of_hands(present=2, za=1), ATTENDANCE),  # somebody did not vote
+        (show_of_hands(present=1, za=1), ATTENDANCE),  # somebody left the room
+        (show_of_hands(present=2, za=2), {}),  # no attendance list
+    ],
+)
+def test_bbsk_show_of_hands_never_guesses_ballots(pdf: bytes, attendance: dict) -> None:
+    vote, warnings = parse_bbsk_show_of_hands_pdf(pdf, attendance, vote_id="v", source_url="u")
+    assert vote is None
+    assert len(warnings) == 1
 
 
 def test_alternative_heading_is_a_vote() -> None:
