@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from municipal_tracker.processing import name_token_key, process_jurisdiction
+from municipal_tracker.processing import UNKNOWN_GROUP, name_token_key, process_jurisdiction
 from municipal_tracker.site_data import build_site_data
 
 
@@ -31,6 +31,7 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
                         "full_name": "Juraj Fuzák",
                         "group": "Volebný obvod č. 1: Trnava – stred",
                         "email": "juraj.fuzak@trnava.sk",
+                        "term_id": "2022-2026",
                     }
                 ],
             }
@@ -225,6 +226,7 @@ def test_group_comes_from_the_term_of_the_vote(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "kosice"
     write_session(raw_dir, 1, "2022-2026", {"Jana Nová": "ZA"})
     write_session(raw_dir, 2, "2026-2030", {"Jana Nová": "ZA"})
+    write_session(raw_dir, 3, "2018-2022", {"Nová Jana": "ZA"})
     (raw_dir / "councilors.json").write_text(
         json.dumps(
             {
@@ -240,6 +242,18 @@ def test_group_comes_from_the_term_of_the_vote(tmp_path: Path) -> None:
     rows = read_attendance(tmp_path / "processed", "kosice")
     assert rows["2022-2026", "Jana Nová"]["group"] == "Klub A"
     assert rows["2026-2030", "Jana Nová"]["group"] == "Klub B"
+    # A club of another term is not reported for a term without club data
+    assert rows["2018-2022", "Jana Nová"]["group"] == UNKNOWN_GROUP
+
+
+def test_changed_surname_does_not_split_a_person(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "zilina"
+    write_session(raw_dir, 1, "2022-2026", {"Mgr. Jana Filipová": "ZA"})
+    write_session(raw_dir, 2, "2022-2026", {"Mgr. Jana Barčák Filipová": "PROTI"})
+    process_jurisdiction("zilina", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "zilina")
+    assert list(rows) == [("2022-2026", "Mgr. Jana Barčák Filipová")]
+    assert rows["2022-2026", "Mgr. Jana Barčák Filipová"]["total_votes"] == 2
 
 
 def test_rebuild_removes_profiles_of_people_no_longer_in_the_data(tmp_path: Path) -> None:

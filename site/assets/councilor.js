@@ -84,7 +84,7 @@ function renderHeaderAndKpis(windowVotes) {
     .filter(Boolean)
     .join(" · ");
   $("councilorName").textContent = d.councilor_name;
-  $("councilorSub").textContent = `${d.group || "(nezaradený)"} · Obdobie ${d.term_id}`;
+  $("councilorSub").textContent = `${d.group || "(neuvedené)"} · Obdobie ${d.term_id}`;
   $("backLink").href = `../?city=${encodeURIComponent(state.city)}&term=${encodeURIComponent(
     state.termId,
   )}`;
