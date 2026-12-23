@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from municipal_tracker.scrapers.bratislava import (
+    parse_ba_date,
+    parse_councilor_profile,
+    parse_listing_page,
+    parse_session_overview,
+    parse_votes_page,
+)
+
+
+def test_parse_ba_date() -> None:
+    assert parse_ba_date("10.12.2026") == "2026-12-10"
+    assert parse_ba_date("", "/zasadnutie-23112026/") == "2026-11-23"
+    assert parse_ba_date("invalid") is None
+
+
+def test_parse_listing_and_overview() -> None:
+    listing_html = """
+    <table>
+      <tr>
+        <td>
+          <a href="/msz-zasadnutie-10122026/">10.12.2026</a>
+        </td>
+        <td>Mestské zastupiteľstvo</td>
+        <td>2</td>
+      </tr>
+    </table>
+    """
+    stubs = parse_listing_page(listing_html)
+    assert len(stubs) == 1
+    stub, snum = stubs[0]
+    assert stub.session_date == "2026-12-10"
+    assert snum == "2"
+
+    overview_html = """
+    <a href="/msz-zasadnutie-10122026/?rokovanie_tab_359212=2">Hlasovania</a>
+    <a href="/data/att/cdb/170695.bb15f3.pdf">Zápisnica 10.12. 2026</a>
+    <table>
+      <tr>
+        <td><a href="/msz-zasadnutie-10122026/bod-1/">Zloženie sľubu poslanca</a></td>
+        <td><a href="/data/att/801/168752.e37d63.pdf">Materiál</a></td>
+      </tr>
+    </table>
+    """
+    hl_url, min_url, bod_map = parse_session_overview(overview_html)
+    assert hl_url and "rokovanie_tab_359212=2" in hl_url
+    assert min_url == "https://zastupitelstvo.bratislava.sk/data/att/cdb/170695.bb15f3.pdf"
+    assert bod_map["1"] == (
+        "Bod 1: Zloženie sľubu poslanca",
+        "https://zastupitelstvo.bratislava.sk/data/att/801/168752.e37d63.pdf",
+    )
+
+
+def test_parse_votes_page_and_councilor_profile() -> None:
+    votes_html = """
+    <div class="panel panel-window hlasovania 2">
+      <div class="panel-heading panel-handler" id="hlasovanie-360732">
+        <h3 class="panel-title">Hlasovanie číslo 5 Bod: 1 Uznesenie: Uznesenie 5/2026</h3>
+      </div>
+      <div class="panel-body">
+        <div class="hlasovanie-za">
+          <ul class="poslanci"><li><a>Mgr. Antalová Plavuchová Lenka</a></li></ul>
+        </div>
+        <div class="hlasovanie-proti">
+          <ul class="poslanci"><li><a>Ing. Hrčka Ján</a></li></ul>
+        </div>
+        <div class="hlasovanie-zdrzali">
+          <ul class="poslanci"><li><a>Kiča Michal</a></li></ul>
+        </div>
+        <div class="hlasovanie-nehlasovali">
+          <ul class="poslanci"><li><a>Dilik Peter</a></li></ul>
+        </div>
+        <div class="hlasovanie-nepritomni">
+          <ul class="poslanci"><li><a>Ing. Chren Martin</a></li></ul>
+        </div>
+      </div>
+    </div>
+    <ul class="pagination"><li><a href="?page=1">1</a></li><li><a href="?page=4">4</a></li></ul>
+    """
+    bod_map = {"1": ("Bod 1: Zloženie sľubu poslanca", "https://example.com/mat1.pdf")}
+    votes, max_page = parse_votes_page(
+        votes_html,
+        session_id="s1",
+        page_url="https://zastupitelstvo.bratislava.sk/s1/?rokovanie_tab_1=2",
+        bod_map=bod_map,
+    )
+    assert max_page == 4
+    assert len(votes) == 1
+    v = votes[0]
+    assert v.vote_number == 5
+    assert v.agenda_item == "Bod 1: Zloženie sľubu poslanca"
+    assert v.material_url == "https://example.com/mat1.pdf"
+    assert [r.status for r in v.records] == [
+        "ZA",
+        "PROTI",
+        "ZDRZAL_SA",
+        "NEHLASOVAL",
+        "NEPRITOMNY",
+    ]
+
+    profile_html = """
+    <html><body>
+      <h1>Mgr. Antalová Plavuchová Lenka</h1>
+      <p>Volebný obvod: Rača, Vajnory</p>
+      <p>Poslanecký klub: Team Bratislava, PS, SaS, Demokrati - podpredsedníčka</p>
+      <p>Informácie</p>
+    </body></html>
+    """
+    meta = parse_councilor_profile(
+        profile_html,
+        "https://zastupitelstvo.bratislava.sk/212609-sk/antalova-plavuchova-lenka/",
+    )
+    assert meta is not None
+    assert meta.full_name == "Mgr. Antalová Plavuchová Lenka"
+    assert meta.group == "Team Bratislava, PS, SaS, Demokrati"

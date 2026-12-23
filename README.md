@@ -1,0 +1,43 @@
+# municipal-tracker (Samospráva Dochádzka)
+
+Modular Python + static-site pipeline to track attendance and voting records of Slovak municipal councils (*Mestské/Obecné zastupiteľstvá*) and regional parliaments (*Zastupiteľstvá samosprávnych krajov / VÚC*), inspired by [zltastopa/nrsr-dochadzka](https://github.com/zltastopa/nrsr-dochadzka).
+
+Every municipality or VÚC has its own scraper under `src/municipal_tracker/scrapers/<slug>.py`, while all scrapers emit the exact same normalized JSON format into `data/raw/<slug>/`. A single shared processor, site-bundle builder, and static UI power every jurisdiction.
+
+## Pipeline
+
+1. **Collect raw data** → `data/raw/<slug>/`
+2. **Process datasets** → `data/processed/<slug>/`
+3. **Build static site bundle** → `site/assets/data/`
+4. **Publish static site** → GitHub Pages (`site/`)
+
+## Requirements
+
+- Python 3.11+
+- [`uv`](https://docs.astral.sh/uv/)
+
+## Quick start
+
+```bash
+uv sync
+uv run python scripts/collect.py --jurisdiction trnava
+uv run python scripts/process_data.py --jurisdiction all
+uv run python scripts/build_site_data.py --out-dir site/assets/data
+python -m http.server --directory site 8000
+```
+
+Open `http://localhost:8000` in your browser.
+
+## Adding a new city, municipality, or VÚC
+
+1. Register its metadata (`slug`, `name`, `body_name`, `level`, `okres`, `kraj`, `official_portal_url`, `group_label`, `status="active"`) in `src/municipal_tracker/registry.py`.
+2. Create `src/municipal_tracker/scrapers/<slug>.py` subclassing `BaseScraper` and implementing `discover_sessions()` and `fetch_session()` (plus optional `fetch_councilors()`). Return `RawSession` / `RawVote` / `CouncilorVote` objects with normalized statuses: `ZA`, `PROTI`, `ZDRZAL_SA`, `NEHLASOVAL`, `NEPRITOMNY`.
+3. Register the scraper class in `src/municipal_tracker/scrapers/__init__.py`.
+4. Run `collect.py`, `process_data.py`, and `build_site_data.py`.
+
+## Tooling
+
+```bash
+uv run ruff check .
+uv run pytest
+```

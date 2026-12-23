@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="sk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Profil poslanca — Samospráva Dochádzka</title>
+    <link rel="stylesheet" href="../assets/base.css" />
+  </head>
+  <body>
+    <header class="container">
+      <div class="topbar">
+        <div class="brand">
+          <div class="brand-kicker" id="brandKicker">Profil poslanca</div>
+          <h1 id="councilorName">Načítavam…</h1>
+          <div class="tagline" id="councilorSub"></div>
+        </div>
+        <div class="topbar-actions">
+          <a class="source-pill" id="backLink" href="../">← Späť na prehľad</a>
+          <span id="portalLinkWrap"></span>
+        </div>
+      </div>
+
+      <div class="hero hero-home">
+        <div class="hero-block">
+          <div class="hero-label">Filtre</div>
+          <div class="controls controls-grid controls-grid-3">
+            <div class="control">
+              <label for="termSelect">Volebné obdobie</label>
+              <select id="termSelect" disabled></select>
+            </div>
+            <div class="control">
+              <label for="windowSelect">Obdobie</label>
+              <select id="windowSelect">
+                <option value="full" selected>Celé obdobie</option>
+                <option value="180d">Posledných 180 dní</option>
+              </select>
+            </div>
+            <div class="control">
+              <label for="absenceSelect">Absencia</label>
+              <select id="absenceSelect">
+                <option value="abs0n" selected>0 + N (neprítomný + nehlasoval)</option>
+                <option value="abs0">iba 0 (neprítomný)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-block">
+          <div class="hero-label">Dochádzka a hlasovania</div>
+          <div class="kpis" id="kpis"></div>
+          <div class="meta" id="meta">Načítavam dáta…</div>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="panel-a">
+        <div class="panel-head">
+          <h2>Rozpad hlasovaní</h2>
+          <div class="hint">Počet hlasovaní podľa voľby v zvolenom období</div>
+        </div>
+        <div class="breakdown-grid" id="breakdownGrid"></div>
+      </section>
+
+      <section class="panel-a" style="margin-top: 16px">
+        <div class="panel-head">
+          <h2>Účasť po zasadnutiach</h2>
+          <div class="hint" id="sessionsSummaryHint"></div>
+        </div>
+        <div class="sessions-list" id="sessionAttendanceList"></div>
+      </section>
+
+      <section class="panel-a" style="margin-top: 16px">
+        <div class="panel-head">
+          <h2>Všetky hlasovania</h2>
+          <div class="hint" id="votesCountHint"></div>
+        </div>
+
+        <div class="vote-filters">
+          <input
+            id="voteSearchInput"
+            type="search"
+            placeholder="Hľadať v bodoch programu alebo hlasovaniach…"
+            autocomplete="off"
+          />
+          <select id="statusFilter">
+            <option value="all">Všetky stavy</option>
+            <option value="ZA">ZA</option>
+            <option value="PROTI">PROTI</option>
+            <option value="ZDRZAL_SA">ZDRŽAL SA</option>
+            <option value="NEHLASOVAL">NEHLASOVAL</option>
+            <option value="NEPRITOMNY">NEPRÍTOMNÝ</option>
+          </select>
+          <select id="sessionFilter">
+            <option value="all">Všetky zasadnutia</option>
+          </select>
+        </div>
+
+        <div class="vote-log" id="voteLog"></div>
+        <div class="load-more-wrap" id="loadMoreWrap" style="display: none">
+          <button type="button" class="source-pill" id="loadMoreBtn">Zobraziť ďalšie hlasovania</button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="../assets/councilor.js"></script>
+  </body>
+</html>

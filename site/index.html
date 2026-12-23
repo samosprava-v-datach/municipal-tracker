@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="sk">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Samospráva Dochádzka — Účasť poslancov miest a krajov</title>
+    <meta
+      name="description"
+      content="Sledujte účasť a hlasovania poslancov mestských zastupiteľstiev a samosprávnych krajov (VÚC) na Slovensku. Kto hlasuje, kto chýba — a ako často."
+    />
+    <link rel="stylesheet" href="assets/base.css" />
+  </head>
+  <body>
+    <header class="container">
+      <div class="topbar">
+        <div class="brand">
+          <div class="brand-kicker" id="brandKicker">Mestské a krajské zastupiteľstvá</div>
+          <h1 id="pageTitle">Samospráva Dochádzka</h1>
+          <div class="tagline" id="pageTagline">
+            Kto hlasuje, kto chýba — a ako často. Každé číslo overiteľné priamo v oficiálnom zázname.
+          </div>
+        </div>
+        <div class="source-pill-wrap" id="sourcePillWrap"></div>
+      </div>
+
+      <section class="jurisdiction-bar" aria-label="Výber samosprávy">
+        <div class="jbar-filters">
+          <div class="control">
+            <label for="levelFilter">Úroveň</label>
+            <select id="levelFilter">
+              <option value="all">Všetky (mestá + VÚC)</option>
+              <option value="city">Mestá / obce</option>
+              <option value="region">Samosprávne kraje (VÚC)</option>
+            </select>
+          </div>
+          <div class="control">
+            <label for="krajFilter">Kraj</label>
+            <select id="krajFilter">
+              <option value="all">Všetky kraje</option>
+            </select>
+          </div>
+          <div class="control">
+            <label for="okresFilter">Okres</label>
+            <select id="okresFilter">
+              <option value="all">Všetky okresy</option>
+            </select>
+          </div>
+          <div class="control control-grow">
+            <label for="jurisdictionSelect">Samospráva</label>
+            <select id="jurisdictionSelect"></select>
+          </div>
+        </div>
+        <div class="jbar-pills" id="jurisdictionPills"></div>
+      </section>
+
+      <div class="hero hero-home">
+        <div class="hero-block">
+          <div class="hero-label">Hľadať poslanca</div>
+          <input id="searchInput" type="search" placeholder="Meno poslanca…" autocomplete="off" />
+        </div>
+        <div class="hero-block">
+          <div class="hero-label">Filtre</div>
+          <div class="controls controls-grid">
+            <div class="control">
+              <label for="termSelect">Volebné obdobie</label>
+              <select id="termSelect" disabled></select>
+            </div>
+            <div class="control">
+              <label for="windowSelect">Obdobie</label>
+              <select id="windowSelect" disabled>
+                <option value="full" selected>Celé obdobie</option>
+                <option value="180d">Posledných 180 dní</option>
+              </select>
+            </div>
+            <div class="control">
+              <label for="absenceSelect"
+                >Absencia
+                <span
+                  class="info-icon"
+                  title="0 = neprítomný, N = nehlasoval (prítomný, ale nehlasoval). Režim 0 + N je prísnejší, rovnako ako v NRSR Dochádzke."
+                  >i</span
+                ></label
+              >
+              <select id="absenceSelect" disabled>
+                <option value="abs0n" selected>0 + N (neprítomný + nehlasoval)</option>
+                <option value="abs0">iba 0 (neprítomný)</option>
+              </select>
+            </div>
+            <div class="control">
+              <label for="groupSelect" id="groupSelectLabel">Klub / Obvod</label>
+              <select id="groupSelect" disabled></select>
+            </div>
+          </div>
+        </div>
+        <div class="hero-block">
+          <div class="hero-label">Prehľad</div>
+          <div class="kpis" id="kpis"></div>
+          <div class="meta" id="meta">Načítavam dáta…</div>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="selected-club-banner" id="selectedGroupBanner" style="display: none"></div>
+      <div class="empty-notice" id="plannedNotice" style="display: none"></div>
+
+      <div id="dashboardContent">
+        <div class="home-grid">
+          <section class="panel-a">
+            <div class="panel-head">
+              <h2>Najlepšia dochádzka</h2>
+              <div class="hint" id="topHint">Top 10 (podľa účasti)</div>
+            </div>
+            <div class="rank-list" id="topList"></div>
+          </section>
+
+          <section class="panel-a">
+            <div class="panel-head">
+              <h2>Najhoršia dochádzka</h2>
+              <div class="hint" id="bottomHint">Bottom 10 (podľa absencií)</div>
+            </div>
+            <div class="rank-list" id="bottomList"></div>
+          </section>
+        </div>
+
+        <section class="panel-a" style="margin-top: 16px" id="allCouncilorsPanel">
+          <div class="panel-head">
+            <h2>Všetci poslanci</h2>
+            <div class="hint" id="allCountHint"></div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="allCouncilorsTable">
+              <thead>
+                <tr>
+                  <th>Poslanec</th>
+                  <th id="tableGroupHeader">Klub / Obvod</th>
+                  <th class="num">Účasť</th>
+                  <th class="num">Hlasovania</th>
+                  <th class="num">Za</th>
+                  <th class="num">Proti</th>
+                  <th class="num">Zdržal sa</th>
+                  <th class="num">Nehlasoval</th>
+                  <th class="num">Neprítomný</th>
+                </tr>
+              </thead>
+              <tbody id="allCouncilorsBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel-a" style="margin-top: 16px">
+          <div class="panel-head">
+            <h2 id="groupPanelTitle">Kluby / Obvody</h2>
+            <div class="hint">Priemer účasti v skupine (kliknutím vyfiltrujete)</div>
+          </div>
+          <div class="club-bars" id="groupBars"></div>
+        </section>
+
+        <section class="panel-a" style="margin-top: 16px">
+          <div class="panel-head">
+            <h2>Zasadnutia a oficiálne zdroje</h2>
+            <div class="hint" id="sessionsHint"></div>
+          </div>
+          <div class="sessions-list" id="sessionsList"></div>
+        </section>
+      </div>
+
+      <dialog class="mp-dialog" id="councilorDialog">
+        <div class="mp-modal">
+          <div class="mp-modal-head">
+            <div>
+              <div class="mp-modal-title" id="modalTitle"></div>
+              <div class="mp-modal-sub" id="modalSub"></div>
+            </div>
+            <button class="mp-close" id="modalClose" type="button">Zavrieť</button>
+          </div>
+          <div class="mp-modal-body" id="modalBody"></div>
+        </div>
+      </dialog>
+    </main>
+
+    <section class="container about" id="about">
+      <div class="panel-a">
+        <div class="panel-head">
+          <h2>O projekte</h2>
+          <div class="hint">Otvorené dáta slovenských samospráv</div>
+        </div>
+        <div class="about-body">
+          <p>
+            <strong>Samospráva Dochádzka</strong> sleduje dochádzku a hlasovania poslancov mestských
+            zastupiteľstiev a samosprávnych krajov (VÚC) v jednotnom formáte inšpirovanom projektom
+            <a href="https://github.com/zltastopa/nrsr-dochadzka" target="_blank" rel="noopener"
+              >Žltá stopa (NRSR Dochádzka)</a
+            >.
+          </p>
+          <p>
+            Každá samospráva má vlastný modulárny zberač dát, ale rovnaký výstupný dátový model:
+            <code>ZA</code>, <code>PROTI</code>, <code>ZDRŽAL SA</code>, <code>NEHLASOVAL</code> a
+            <code>NEPRÍTOMNÝ</code>. Každé hlasovanie odkazuje priamo na oficiálny záznam na webe
+            mesta alebo kraja.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <script type="module" src="assets/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,363 @@
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from datetime import UTC, datetime
+from pathlib import Path
+
+import polars as pl
+
+from .registry import get_jurisdiction
+
+SCHEMA_VERSION = 1
+
+_TITLES_RE = re.compile(
+    r"\b(?:mgr|ing|phd|mudr|judr|rndr|phdr|paeddr|pddr|bc|doc|prof|dr|csc|mba|mph|ll|m|arch|art)\b\.?",
+    re.I,
+)
+_NO_GROUP = "(nezaradený)"
+
+
+def strip_diacritics(value: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
+
+def slugify(value: str) -> str:
+    s = strip_diacritics(value).casefold()
+    s = re.sub(r"[^a-z0-9]+", "-", s)
+    return re.sub(r"-{2,}", "-", s).strip("-") or "unknown"
+
+
+def name_token_key(name: str) -> str:
+    """Canonical order-independent key for matching 'Surname Firstname' and 'Firstname Surname'."""
+    cleaned = _TITLES_RE.sub(" ", name)
+    cleaned = strip_diacritics(cleaned).casefold()
+    tokens = sorted(re.findall(r"[a-z]+", cleaned))
+    return "-".join(tokens) if tokens else slugify(name)
+
+
+def _load_councilor_lookup(raw_dir: Path) -> dict[str, dict[str, str | None]]:
+    path = raw_dir / "councilors.json"
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    lookup: dict[str, dict[str, str | None]] = {}
+    for c in data.get("councilors", []):
+        full_name = str(c.get("full_name") or "").strip()
+        if not full_name:
+            continue
+        key = name_token_key(full_name)
+        lookup[key] = {
+            "full_name": full_name,
+            "group": c.get("group"),
+            "email": c.get("email"),
+            "source_url": c.get("source_url"),
+        }
+    return lookup
+
+
+def _write_jsonl(path: Path, df: pl.DataFrame) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.write_ndjson(path)
+
+
+def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dict[str, object]:
+    """Transform data/raw/<slug>/ into analysis-ready JSONL tables under data/processed/<slug>/."""
+    jurisdiction = get_jurisdiction(slug)
+    raw_dir = raw_root / slug
+    sessions_dir = raw_dir / "sessions"
+    out_dir = processed_root / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    councilor_lookup = _load_councilor_lookup(raw_dir)
+    session_files = sorted(sessions_dir.glob("*.json")) if sessions_dir.exists() else []
+
+    session_rows: list[dict[str, object]] = []
+    vote_rows: list[dict[str, object]] = []
+    councilor_vote_rows: list[dict[str, object]] = []
+    warnings_count = 0
+
+    for sf in session_files:
+        sdata = json.loads(sf.read_text(encoding="utf-8"))
+        votes = sdata.get("votes") or []
+        warnings_count += len(sdata.get("warnings") or [])
+
+        session_id = str(sdata["session_id"])
+        term_id = str(sdata.get("term_id") or "unknown")
+        session_date = sdata.get("session_date")
+        session_title = str(sdata.get("title") or "")
+        session_url = str(sdata.get("source_url") or "")
+
+        session_rows.append(
+            {
+                "jurisdiction_slug": slug,
+                "session_id": session_id,
+                "term_id": term_id,
+                "session_number": sdata.get("session_number"),
+                "session_date": session_date,
+                "title": session_title,
+                "source_url": session_url,
+                "minutes_url": sdata.get("minutes_url"),
+                "resolutions_url": sdata.get("resolutions_url"),
+                "video_url": sdata.get("video_url"),
+                "votes_count": len(votes),
+            }
+        )
+
+        for v in votes:
+            records = v.get("records") or []
+            status_counts = {"ZA": 0, "PROTI": 0, "ZDRZAL_SA": 0, "NEHLASOVAL": 0, "NEPRITOMNY": 0}
+            for rec in records:
+                st = str(rec.get("status") or "")
+                if st in status_counts:
+                    status_counts[st] += 1
+
+            vote_id = str(v["vote_id"])
+            vote_title = str(v.get("title") or "")
+            agenda_item = v.get("agenda_item")
+            material_url = v.get("material_url")
+            vote_url = str(v.get("source_url") or session_url)
+            vote_number = int(v.get("vote_number") or 0)
+
+            vote_rows.append(
+                {
+                    "jurisdiction_slug": slug,
+                    "vote_id": vote_id,
+                    "session_id": session_id,
+                    "term_id": term_id,
+                    "session_date": session_date,
+                    "session_title": session_title,
+                    "vote_number": vote_number,
+                    "title": vote_title,
+                    "agenda_item": agenda_item,
+                    "material_url": material_url,
+                    "result": v.get("result"),
+                    "for_count": status_counts["ZA"],
+                    "against_count": status_counts["PROTI"],
+                    "abstain_count": status_counts["ZDRZAL_SA"],
+                    "not_voting_count": status_counts["NEHLASOVAL"],
+                    "absent_count": status_counts["NEPRITOMNY"],
+                    "present_count": (
+                        status_counts["ZA"]
+                        + status_counts["PROTI"]
+                        + status_counts["ZDRZAL_SA"]
+                        + status_counts["NEHLASOVAL"]
+                    ),
+                    "total_records": len(records),
+                    "source_url": vote_url,
+                }
+            )
+
+            for rec in records:
+                raw_name = str(rec.get("councilor_name") or "").strip()
+                if not raw_name:
+                    continue
+                ckey = name_token_key(raw_name)
+                meta = councilor_lookup.get(ckey)
+                display_name = (
+                    str(meta["full_name"]) if meta and meta.get("full_name") else raw_name
+                )
+                group = str(meta["group"]) if meta and meta.get("group") else _NO_GROUP
+                status = str(rec.get("status") or "NEPRITOMNY")
+
+                councilor_vote_rows.append(
+                    {
+                        "jurisdiction_slug": slug,
+                        "term_id": term_id,
+                        "session_id": session_id,
+                        "session_date": session_date,
+                        "session_title": session_title,
+                        "vote_id": vote_id,
+                        "vote_number": vote_number,
+                        "vote_title": vote_title,
+                        "agenda_item": agenda_item,
+                        "material_url": material_url,
+                        "minutes_url": sdata.get("minutes_url"),
+                        "resolutions_url": sdata.get("resolutions_url"),
+                        "vote_source_url": vote_url,
+                        "councilor_key": ckey,
+                        "councilor_name": display_name,
+                        "group": group,
+                        "status": status,
+                    }
+                )
+
+    sessions_df = pl.DataFrame(
+        session_rows,
+        schema={
+            "jurisdiction_slug": pl.Utf8,
+            "session_id": pl.Utf8,
+            "term_id": pl.Utf8,
+            "session_number": pl.Utf8,
+            "session_date": pl.Utf8,
+            "title": pl.Utf8,
+            "source_url": pl.Utf8,
+            "minutes_url": pl.Utf8,
+            "resolutions_url": pl.Utf8,
+            "video_url": pl.Utf8,
+            "votes_count": pl.Int64,
+        },
+    ).sort(["session_date", "session_id"], descending=[True, True], nulls_last=True)
+
+    votes_df = pl.DataFrame(
+        vote_rows,
+        schema={
+            "jurisdiction_slug": pl.Utf8,
+            "vote_id": pl.Utf8,
+            "session_id": pl.Utf8,
+            "term_id": pl.Utf8,
+            "session_date": pl.Utf8,
+            "session_title": pl.Utf8,
+            "vote_number": pl.Int64,
+            "title": pl.Utf8,
+            "agenda_item": pl.Utf8,
+            "material_url": pl.Utf8,
+            "result": pl.Utf8,
+            "for_count": pl.Int64,
+            "against_count": pl.Int64,
+            "abstain_count": pl.Int64,
+            "not_voting_count": pl.Int64,
+            "absent_count": pl.Int64,
+            "present_count": pl.Int64,
+            "total_records": pl.Int64,
+            "source_url": pl.Utf8,
+        },
+    ).sort(["session_date", "vote_number"], descending=[True, False], nulls_last=True)
+
+    cv_df = pl.DataFrame(
+        councilor_vote_rows,
+        schema={
+            "jurisdiction_slug": pl.Utf8,
+            "term_id": pl.Utf8,
+            "session_id": pl.Utf8,
+            "session_date": pl.Utf8,
+            "session_title": pl.Utf8,
+            "vote_id": pl.Utf8,
+            "vote_number": pl.Int64,
+            "vote_title": pl.Utf8,
+            "agenda_item": pl.Utf8,
+            "material_url": pl.Utf8,
+            "minutes_url": pl.Utf8,
+            "resolutions_url": pl.Utf8,
+            "vote_source_url": pl.Utf8,
+            "councilor_key": pl.Utf8,
+            "councilor_name": pl.Utf8,
+            "group": pl.Utf8,
+            "status": pl.Utf8,
+        },
+    )
+
+    councilor_att_df = _aggregate_councilor_attendance(cv_df)
+    group_att_df = _aggregate_group_attendance(cv_df)
+
+    _write_jsonl(out_dir / "sessions.jsonl", sessions_df)
+    _write_jsonl(out_dir / "votes.jsonl", votes_df)
+    _write_jsonl(out_dir / "councilor_votes.jsonl", cv_df)
+    _write_jsonl(out_dir / "councilor_attendance.jsonl", councilor_att_df)
+    _write_jsonl(out_dir / "group_attendance.jsonl", group_att_df)
+
+    terms = sorted(
+        {str(t) for t in votes_df.get_column("term_id").unique().to_list() if t},
+        reverse=True,
+    )
+    metadata: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "jurisdiction": jurisdiction.as_dict(),
+        "last_updated_utc": datetime.now(UTC).isoformat(),
+        "sessions_total": sessions_df.height,
+        "sessions_with_votes": int(sessions_df.filter(pl.col("votes_count") > 0).height),
+        "votes_total": votes_df.height,
+        "councilor_votes_total": cv_df.height,
+        "terms": terms,
+        "warnings_count": warnings_count,
+    }
+    (out_dir / "metadata.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return metadata
+
+
+def _aggregate_councilor_attendance(cv_df: pl.DataFrame) -> pl.DataFrame:
+    if cv_df.is_empty():
+        return pl.DataFrame(
+            schema={
+                "term_id": pl.Utf8,
+                "councilor_key": pl.Utf8,
+                "councilor_name": pl.Utf8,
+                "group": pl.Utf8,
+                "total_votes": pl.Int64,
+                "votes_for": pl.Int64,
+                "votes_against": pl.Int64,
+                "votes_abstain": pl.Int64,
+                "votes_not_voting": pl.Int64,
+                "votes_absent": pl.Int64,
+                "participation_rate_abs0": pl.Float64,
+                "participation_rate_abs0n": pl.Float64,
+            }
+        )
+
+    return (
+        cv_df.group_by(["term_id", "councilor_key"])
+        .agg(
+            councilor_name=pl.col("councilor_name").first(),
+            group=pl.col("group").first(),
+            total_votes=pl.len().cast(pl.Int64),
+            votes_for=(pl.col("status") == "ZA").sum().cast(pl.Int64),
+            votes_against=(pl.col("status") == "PROTI").sum().cast(pl.Int64),
+            votes_abstain=(pl.col("status") == "ZDRZAL_SA").sum().cast(pl.Int64),
+            votes_not_voting=(pl.col("status") == "NEHLASOVAL").sum().cast(pl.Int64),
+            votes_absent=(pl.col("status") == "NEPRITOMNY").sum().cast(pl.Int64),
+        )
+        .with_columns(
+            participation_rate_abs0=(
+                (pl.col("total_votes") - pl.col("votes_absent")) / pl.col("total_votes")
+            ),
+            participation_rate_abs0n=(
+                (pl.col("total_votes") - pl.col("votes_absent") - pl.col("votes_not_voting"))
+                / pl.col("total_votes")
+            ),
+        )
+        .sort(
+            ["term_id", "participation_rate_abs0n", "councilor_name"],
+            descending=[True, True, False],
+        )
+    )
+
+
+def _aggregate_group_attendance(cv_df: pl.DataFrame) -> pl.DataFrame:
+    if cv_df.is_empty():
+        return pl.DataFrame(
+            schema={
+                "term_id": pl.Utf8,
+                "group": pl.Utf8,
+                "councilors_count": pl.Int64,
+                "total_votes": pl.Int64,
+                "votes_absent": pl.Int64,
+                "votes_not_voting": pl.Int64,
+                "participation_rate_abs0": pl.Float64,
+                "participation_rate_abs0n": pl.Float64,
+            }
+        )
+
+    return (
+        cv_df.group_by(["term_id", "group"])
+        .agg(
+            councilors_count=pl.col("councilor_key").n_unique().cast(pl.Int64),
+            total_votes=pl.len().cast(pl.Int64),
+            votes_absent=(pl.col("status") == "NEPRITOMNY").sum().cast(pl.Int64),
+            votes_not_voting=(pl.col("status") == "NEHLASOVAL").sum().cast(pl.Int64),
+        )
+        .with_columns(
+            participation_rate_abs0=(
+                (pl.col("total_votes") - pl.col("votes_absent")) / pl.col("total_votes")
+            ),
+            participation_rate_abs0n=(
+                (pl.col("total_votes") - pl.col("votes_absent") - pl.col("votes_not_voting"))
+                / pl.col("total_votes")
+            ),
+        )
+        .sort(["term_id", "participation_rate_abs0n", "group"], descending=[True, True, False])
+    )
