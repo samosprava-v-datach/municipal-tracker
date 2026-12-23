@@ -6,12 +6,16 @@ from ..registry import get_jurisdiction
 from .base import BaseScraper
 from .bratislava import BratislavaScraper
 from .bsk import BskScraper
+from .kosice import KosiceScraper
+from .trencin import TrencinScraper
 from .trnava import TrnavaScraper
 from .ttsk import TtskScraper
 
 SCRAPER_CLASSES: dict[str, type[BaseScraper]] = {
     "bratislava": BratislavaScraper,
     "bsk": BskScraper,
+    "kosice": KosiceScraper,
+    "trencin": TrencinScraper,
     "trnava": TrnavaScraper,
     "ttsk": TtskScraper,
 }
