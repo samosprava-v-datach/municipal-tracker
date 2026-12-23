@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from municipal_tracker import collection
 from municipal_tracker.models import CouncilorMeta, CouncilorVote, RawSession, RawVote
 from municipal_tracker.registry import get_jurisdiction
 from municipal_tracker.scrapers.base import BaseScraper, SessionStub
@@ -57,3 +58,23 @@ def test_councilors_from_earlier_runs_and_terms_are_kept(tmp_path: Path) -> None
         ("Jana Nová", "2026-2030", "B"),
         ("Mgr. Peter Starý", "2022-2026", "C"),
     }
+
+
+def test_failing_portal_does_not_stop_the_others_or_lose_data(tmp_path: Path, monkeypatch) -> None:
+    class BlockedScraper(FakeScraper):
+        def discover_sessions(self, client):
+            raise ConnectionError("403 Forbidden")
+
+    def create(slug: str, raw_dir: Path) -> BaseScraper:
+        scraper = BlockedScraper if slug == blocked else FakeScraper
+        return scraper(get_jurisdiction(slug), raw_dir)
+
+    monkeypatch.setattr(collection, "create_scraper", create)
+    slugs = ["bratislava", "nitra"]
+    blocked = None
+    assert collection.collect_jurisdictions(slugs, tmp_path) == []
+    blocked = "bratislava"
+    (tmp_path / "nitra" / "sessions" / "1.json").unlink()
+    assert collection.collect_jurisdictions(slugs, tmp_path) == ["bratislava"]
+    assert (tmp_path / "bratislava" / "sessions" / "1.json").exists()
+    assert (tmp_path / "nitra" / "sessions" / "1.json").exists()

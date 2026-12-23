@@ -11,6 +11,16 @@ Every municipality or VÚC has its own scraper under `src/municipal_tracker/scra
 3. **Build static site bundle** → `site/assets/data/`
 4. **Publish static site** → GitHub Pages (`site/`)
 
+## Updating the published site
+
+Data is collected on a local machine, because some council portals block GitHub's servers. With the [GitHub CLI](https://cli.github.com/) logged in, run:
+
+```bash
+uv run python scripts/publish.py
+```
+
+It collects new sessions into `data/raw/`, uploads them as the `data` release and starts the deploy workflow, which processes the data and publishes the site. A council whose portal fails keeps its previous data. Use `--skip-collect` to upload the data as it is, or `--no-deploy` to upload only. Pushing to `main` redeploys the site with the last uploaded data.
+
 ## Requirements
 
 - Python 3.11+

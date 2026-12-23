@@ -1,10 +1,8 @@
-name: Update Data & Deploy Site
+name: Deploy Site
 
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: "0 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -26,13 +24,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
       - run: uv sync
-      - uses: actions/cache@v4
-        with:
-          path: data/raw
-          key: raw-data-${{ github.run_id }}
-          restore-keys: |
-            raw-data-
-      - run: uv run python scripts/collect.py --jurisdiction all
+      # Data is collected locally (scripts/publish.py): some portals block GitHub's servers
+      - name: Download raw data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download data --pattern raw-data.tar.gz
+          tar -xzf raw-data.tar.gz -C data/raw
       - run: uv run python scripts/process_data.py --jurisdiction all
       - run: uv run python scripts/build_site_data.py --out-dir site/assets/data
       - uses: actions/configure-pages@v5
