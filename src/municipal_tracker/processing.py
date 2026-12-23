@@ -22,12 +22,14 @@ TITLES_RE = re.compile(
 # have a group of their own, e.g. "Nezaradení"
 UNKNOWN_GROUP = "(neuvedené)"
 
-# People whose surname changed during the tracked period: former name key -> current name
-RENAMED_COUNCILORS: dict[str, dict[str, str]] = {
+# Other names of the same person, after a change of surname or a typo in the official record:
+# other name key -> name to use
+COUNCILOR_ALIASES: dict[str, dict[str, str]] = {
     "nsk": {
         "holeckova-martina": "Bajo Holečková Martina",
         "ildiko-korosi": "Agócs Kőrösi Ildikó",
     },
+    "presov": {"tkackova-zuzana": "Zuzana Tkáčová"},  # typo in vote 30 of 25 March 2021
     "zilina": {"filipova-jana": "Mgr. Jana Barčák Filipová"},
 }
 
@@ -51,16 +53,16 @@ def name_token_key(name: str) -> str:
     return "-".join(tokens) if tokens else slugify(name)
 
 
-def _apply_renames(slug: str, sessions: list[dict]) -> None:
-    """List people who changed their surname under the current one in all sessions."""
-    renamed = RENAMED_COUNCILORS.get(slug)
-    if not renamed:
+def _apply_aliases(slug: str, sessions: list[dict]) -> None:
+    """List each person under one name in all sessions."""
+    aliases = COUNCILOR_ALIASES.get(slug)
+    if not aliases:
         return
     for s in sessions:
         for v in s.get("votes") or []:
             for r in v["records"]:
                 name = r["councilor_name"]
-                r["councilor_name"] = renamed.get(name_token_key(name), name)
+                r["councilor_name"] = aliases.get(name_token_key(name), name)
 
 
 def _load_councilor_lookup(raw_dir: Path) -> dict[tuple[str, str | None], dict[str, str | None]]:
@@ -149,7 +151,7 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
     warnings_count = 0
 
     sessions = [json.loads(sf.read_text(encoding="utf-8")) for sf in session_files]
-    _apply_renames(slug, sessions)
+    _apply_aliases(slug, sessions)
     _add_whole_session_absences(sessions)
 
     for sdata in sessions:
