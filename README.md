@@ -33,6 +33,7 @@ Open `http://localhost:8000` in your browser.
 1. Register its metadata (`slug`, `name`, `body_name`, `level`, `okres`, `kraj`, `official_portal_url`, `group_label`, `status="active"`) in `src/municipal_tracker/registry.py`.
 2. Create `src/municipal_tracker/scrapers/<slug>.py` subclassing `BaseScraper` and implementing `discover_sessions()` and `fetch_session()` (plus optional `fetch_councilors()`). Return `RawSession` / `RawVote` / `CouncilorVote` objects with normalized statuses: `ZA`, `PROTI`, `ZDRZAL_SA`, `NEHLASOVAL`, `NEPRITOMNY`.
    - If the source lists only councilors who were present, set `absences_inferred=True` on the `RawSession`. Processing then counts a councilor as absent for sessions they missed entirely, between their first and last recorded session of the term.
+   - Check parsed ballots against totals printed in the source and add a warning on mismatch, as `pdf_voting.py` does. `collect.py` reports votes it could not read in the `warnings` of each session.
    - Bump the scraper's `parser_version` whenever its parsing changes. `collect.py` re-fetches sessions that were cached by an older version.
 3. Register the scraper class in `src/municipal_tracker/scrapers/__init__.py`.
 4. Run `collect.py`, `process_data.py`, and `build_site_data.py`.

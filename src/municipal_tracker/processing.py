@@ -71,7 +71,7 @@ def _add_whole_session_absences(sessions: list[dict]) -> None:
     """
     by_term: dict[object, list[dict]] = {}
     for s in sessions:
-        if s.get("absences_inferred") and s.get("votes"):
+        if s.get("votes"):
             by_term.setdefault(s.get("term_id"), []).append(s)
 
     for term_sessions in by_term.values():
@@ -93,6 +93,8 @@ def _add_whole_session_absences(sessions: list[dict]) -> None:
                 first.setdefault(key, i)
                 last[key] = i
         for i, (s, roster) in enumerate(zip(term_sessions, rosters)):
+            if not s.get("absences_inferred"):
+                continue
             absent = [
                 {"councilor_name": name, "status": "NEPRITOMNY", "raw_status": "Neprítomný"}
                 for key, name in sorted(names.items())

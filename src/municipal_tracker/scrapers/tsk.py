@@ -50,7 +50,7 @@ def infer_tsk_term(session_date: str | None) -> str:
 class TskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Trenčianskeho samosprávneho kraja (tsk.sk)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, max_pages: int = 8, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)

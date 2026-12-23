@@ -25,6 +25,6 @@ def test_parse_trencin_listing_and_links() -> None:
     <a href="/wp-content/uploads/2026/12/Hlasovanie-MsZ_2026_12_9.pdf">Hlasovanie</a>
     """
     v_pdf, m_pdf, r_pdf = parse_trencin_session_links(detail_html)
-    assert v_pdf == "https://trencin.sk/wp-content/uploads/2026/12/Hlasovanie-MsZ_2026_12_9.pdf"
+    assert v_pdf == ["https://trencin.sk/wp-content/uploads/2026/12/Hlasovanie-MsZ_2026_12_9.pdf"]
     assert m_pdf == "https://trencin.sk/wp-content/uploads/2026/12/Zapisnica-MsZ_2026_12_09.pdf"
     assert r_pdf == "https://trencin.sk/wp-content/uploads/2026/12/Uznesenia_2026_12_09.pdf"

@@ -4,7 +4,12 @@ import pymupdf
 
 from municipal_tracker.scrapers.bbsk import parse_bbsk_vote_pdf
 from municipal_tracker.scrapers.nitra import parse_printed_dates
-from municipal_tracker.scrapers.pdf_voting import parse_slovak_voting_pdf
+from municipal_tracker.scrapers.pdf_voting import (
+    parse_slovak_voting_pdf,
+    parse_slovak_voting_pdfs,
+    parse_vote_table_pdf,
+)
+from municipal_tracker.scrapers.trnava import parse_grid_pdf
 
 REGULAR, BOLD = pymupdf.Font("helv"), pymupdf.Font("hebo")
 
@@ -174,3 +179,149 @@ def test_bbsk_footer_totals_are_not_a_councilor() -> None:
     vote, warnings = parse_bbsk_vote_pdf(pdf, vote_id="v", vote_number=1, source_url="u")
     assert warnings == []
     assert ballots(vote) == {"Ferenc Auxt": "ZA"}
+
+
+def test_alternative_heading_is_a_vote() -> None:
+    page = heading(1, 100, za=1) + [(80, 260, "Za:", True), *person(70, 280, "Karol", "Čepec")]
+    page[0] = (70, 100, "Hlasovanie číslo: 1", True)
+    votes, warnings = parse(page)
+    assert warnings == []
+    assert ballots(votes[0]) == {"Karol Čepec": "ZA"}
+
+
+def test_unrecognized_votes_are_reported() -> None:
+    page = heading(1, 100, za=1)
+    page[0] = (70, 100, "Skúšobné hlasovanie", True)
+    votes, warnings = parse(page)
+    assert votes == []
+    assert "recognized 0 votes, document contains 1" in warnings[0]
+
+
+def test_table_stored_after_the_rest_of_the_page_is_read_first() -> None:
+    votes, warnings = parse(
+        [*heading(1, 600, za=2), (80, 750, "Za:", True), *person(70, 770, "Karol", "Čepec")],
+        [
+            *heading(2, 300, za=1),
+            (80, 450, "Za:", True),
+            *person(70, 470, "Karol", "Čepec"),
+            *person(70, 60, "Ondrej", "Šoška"),
+        ],
+    )
+    assert warnings == []
+    assert ballots(votes[0]) == {"Karol Čepec": "ZA", "Ondrej Šoška": "ZA"}
+
+
+def test_remote_councilors_vote_by_their_stated_ballot() -> None:
+    votes, _ = parse(
+        [
+            *heading(1, 60, za=2, proti=1),
+            (80, 220, "Za:", True),
+            *person(70, 240, "Karol", "Čepec"),
+            (80, 280, "Nehlasovali:", True),
+            *person(70, 300, "Ondrej", "Šoška"),
+            (70, 340, "Hlasovanie poslancov vo videokonferencii ZOOM:", False),
+            (70, 360, "PhDr. Miroslav Benko, MBA - ZA", False),
+            (70, 380, "Ondrej Šoška - PROTI", False),
+        ]
+    )
+    assert ballots(votes[0]) == {
+        "Karol Čepec": "ZA",
+        "PhDr. Miroslav Benko, MBA": "ZA",
+        "Ondrej Šoška": "PROTI",
+    }
+
+
+def test_session_in_several_files_keeps_all_votes_once() -> None:
+    def day(number: int, name: str) -> bytes:
+        page = heading(number, 100, za=1)
+        return make_pdf([*page, (80, 260, "Za:", True), *person(70, 280, "Karol", name)])
+
+    votes, warnings = parse_slovak_voting_pdfs(
+        [("a", day(1, "Čepec")), ("copy", day(1, "Čepec")), ("b", day(1, "Haas"))],
+        session_id="s",
+        jurisdiction_slug="test",
+    )
+    assert warnings == []
+    assert [v.source_url for v in votes] == ["a#page=1", "b#page=1"]
+    assert ballots(votes[1]) == {"Karol Haas": "ZA", "Karol Čepec": "NEPRITOMNY"}
+    assert len({v.vote_id for v in votes}) == 2
+
+
+def test_agenda_title_printed_before_its_vote_is_not_shared_with_the_previous_one() -> None:
+    def vote(y: float, number: int, name: str) -> list[tuple[float, float, str, bool]]:
+        rows = [f"Číslo hlasovania: {number}", "Spolu: 1", "Neprítomných: 0", "Za: 1"]
+        rows += ["Proti: 0", "Zdržalo sa: 0", "Nehlasovalo: 0", "Poznámka:", "Hlasovali Za:"]
+        lines = [(110.0, y + 14 * i, text, True) for i, text in enumerate(rows)]
+        return [*lines, (110.0, y + 14 * len(rows), name, False)]
+
+    votes, warnings = parse(
+        [
+            (89, 60, "1.", True),
+            (110, 60, "Návrh rozpočtu", True),
+            *vote(90, 1, "Sova Roman, Ing."),
+            (89, 240, "2. Návrh na schválenie dotácií", True),
+            (110, 254, "aktivít 2015", True),
+            *vote(280, 2, "Sova Roman, Ing."),
+        ]
+    )
+    assert warnings == []
+    assert [v.title for v in votes] == [
+        "Návrh rozpočtu",
+        "Návrh na schválenie dotácií aktivít 2015",
+    ]
+    assert ballots(votes[0]) == {"Sova Roman, Ing.": "ZA"}
+
+
+def test_vote_table_pdf() -> None:
+    header = [(177, 73, "Výsledok hlasovania č. 4 - bod č. 2. - Rozpočet", True)]
+    rows = [
+        ("Ing. Remo Cicutto", "ZA"),
+        ("Peter Dvoran", "NEPRÍTOMNÝ"),
+        ("László Pék", "ZDRŽAL SA"),
+    ]
+    cells = []
+    for i, (name, status) in enumerate(rows):
+        cells += [(80, 160 + 12 * i, str(i + 1), False), (159, 160 + 12 * i, name, False)]
+        cells += [(439, 160 + 12 * i, status, False)]
+    other = [(177, 73, "Výsledok hlasovania č. 5 - bod č. 3/a - Rôzne", True), *cells[:3]]
+    vote, second = parse_vote_table_pdf(
+        make_pdf([*header, *cells], other),
+        session_id="s",
+        voting_pdf_url="u",
+        jurisdiction_slug="ttsk",
+    )
+    assert (second.vote_number, second.title, len(second.records)) == (5, "Rôzne", 1)
+    assert (vote.vote_number, vote.title, vote.agenda_item) == (4, "Rozpočet", "Bod 2")
+    assert ballots(vote) == {
+        "Ing. Remo Cicutto": "ZA",
+        "Peter Dvoran": "NEPRITOMNY",
+        "László Pék": "ZDRZAL_SA",
+    }
+
+
+def test_trnava_grid_pdf() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    columns = ["Predmet", "Baroš", "Hric", "Mráz", "Novota", "Uhlík", "Za", "Proti", "Zdržal sa"]
+    xs = [60, 200, 220, 240, 260, 280, 320, 340, 360]
+    page.insert_font(fontname="f", fontbuffer=REGULAR.buffer)
+    for x, name in zip(xs[1:], columns[1:]):
+        page.insert_text((x + 4, 140), name, fontname="f", fontsize=9, rotate=90)
+    cells = ["Program", "+", "A", "0", "-", "N", "1", "1", "2"]
+    for x, text in zip(xs, cells):
+        page.insert_text((x - 2 if x > 60 else x, 160), text, fontname="f", fontsize=9)
+    votes, warnings = parse_grid_pdf(
+        doc.tobytes(),
+        session_id="1",
+        voting_pdf_url="u",
+        full_names={n: f"{n} Ján" for n in columns[1:6]},
+    )
+    assert votes[0].title == "Program"
+    assert ballots(votes[0]) == {
+        "Baroš Ján": "ZA",
+        "Hric Ján": "NEPRITOMNY",
+        "Mráz Ján": "ZDRZAL_SA",
+        "Novota Ján": "PROTI",
+        "Uhlík Ján": "NEHLASOVAL",
+    }
+    assert warnings == ["Vote trnava-1-1: parsed 1 x Zdržal sa, document states 2"]

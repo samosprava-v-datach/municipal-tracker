@@ -10,7 +10,7 @@ import httpx
 
 from ..models import RawSession, RawVote
 from .base import BaseScraper, SessionStub
-from .pdf_voting import parse_slovak_voting_pdf
+from .pdf_voting import parse_slovak_voting_pdfs
 from .ttsk import parse_iso_date, parse_session_detail_tree, parse_vote_records
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
 class PresovScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Prešove (digitalnemesto.sk DmApi)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -55,9 +55,10 @@ class PresovScraper(BaseScraper):
         stubs: list[SessionStub] = []
         seen: set[str] = set()
 
-        # Focus on recent terms (2026-2030 and 2022-2026)
-        for term in terms[:2]:
+        for term in terms:
             term_name = term["nazov"]
+            if not re.fullmatch(r"\d{4}-\d{4}", term_name):
+                continue
             tree = self._get_json(
                 client,
                 f"GetDZZasadnutie/mz/{ORG_HASH}",
@@ -111,8 +112,8 @@ class PresovScraper(BaseScraper):
                 return f"{DM_HOST}{u}"
             return u
 
-        # Find voting PDF in Prílohy rokovania (e.g. vysledky_hlasovani.pdf)
-        voting_pdf_url: str | None = None
+        # Voting PDFs in Prílohy rokovania; a session continued on another day has several
+        voting_pdf_urls: list[str] = []
         for top in detail.get("children") or []:
             if not isinstance(top, dict):
                 continue
@@ -123,8 +124,7 @@ class PresovScraper(BaseScraper):
                         continue
                     aname = str(att.get("name") or "").casefold()
                     if "hlasovan" in aname and aname.endswith(".pdf"):
-                        voting_pdf_url = _fix_dm_url(str(att["href"]))
-                        break
+                        voting_pdf_urls.append(_fix_dm_url(str(att["href"])))
 
         votes: list[RawVote] = []
         warnings: list[str] = []
@@ -174,13 +174,15 @@ class PresovScraper(BaseScraper):
                         records=records,
                     )
                 )
-        elif voting_pdf_url:
-            pdf_resp = client.get(voting_pdf_url)
-            pdf_resp.raise_for_status()
-            votes, warnings = parse_slovak_voting_pdf(
-                pdf_resp.content,
+        elif voting_pdf_urls:
+            documents: list[tuple[str, bytes]] = []
+            for url in voting_pdf_urls:
+                pdf_resp = client.get(url)
+                pdf_resp.raise_for_status()
+                documents.append((url, pdf_resp.content))
+            votes, warnings = parse_slovak_voting_pdfs(
+                documents,
                 session_id=stub.session_id,
-                voting_pdf_url=voting_pdf_url,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
 

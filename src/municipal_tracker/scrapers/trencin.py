@@ -10,7 +10,7 @@ from bs4 import BeautifulSoup
 
 from ..models import CouncilorMeta, RawSession, RawVote
 from .base import BaseScraper, SessionStub
-from .pdf_voting import parse_slovak_voting_pdf
+from .pdf_voting import find_voting_pdf_urls, parse_slovak_voting_pdfs
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -54,10 +54,10 @@ def parse_trencin_listing(html_text: str, *, min_date: str = "2022-11-01") -> li
 
 def parse_trencin_session_links(
     html_text: str,
-) -> tuple[str | None, str | None, str | None]:
-    """Extract (voting_pdf_url, minutes_pdf_url, resolutions_pdf_url) from a session detail page."""
+) -> tuple[list[str], str | None, str | None]:
+    """Extract (voting_pdfs, minutes_pdf_url, resolutions_pdf_url) from a session detail page."""
     soup = BeautifulSoup(html_text, "lxml")
-    voting_pdf: str | None = None
+    voting_pdfs = find_voting_pdf_urls(soup, BASE_URL)
     minutes_pdf: str | None = None
     resolutions_pdf: str | None = None
 
@@ -65,16 +65,16 @@ def parse_trencin_session_links(
         href = urljoin(BASE_URL, str(a["href"]))
         label = " ".join(a.get_text(" ", strip=True).split()).casefold()
         low_href = href.casefold()
-        if not voting_pdf and ("hlasovani" in label or "hlasovani" in low_href):
-            voting_pdf = href
-        elif not minutes_pdf and (
+        if href in voting_pdfs:
+            continue
+        if not minutes_pdf and (
             "zápisnic" in label or "zapisnic" in label or "zapisnic" in low_href
         ):
             minutes_pdf = href
         elif not resolutions_pdf and ("uzneseni" in label or "uzneseni" in low_href):
             resolutions_pdf = href
 
-    return voting_pdf, minutes_pdf, resolutions_pdf
+    return voting_pdfs, minutes_pdf, resolutions_pdf
 
 
 def parse_trencin_councilors(html_text: str) -> list[CouncilorMeta]:
@@ -114,7 +114,7 @@ def parse_trencin_councilors(html_text: str) -> list[CouncilorMeta]:
 class TrencinScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Trenčíne (trencin.sk HTML + voting PDFs)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         resp = client.get(LISTING_URL)
@@ -129,17 +129,19 @@ class TrencinScraper(BaseScraper):
     def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
         resp = client.get(stub.source_url)
         resp.raise_for_status()
-        voting_pdf, minutes_pdf, resolutions_pdf = parse_trencin_session_links(resp.text)
+        voting_pdfs, minutes_pdf, resolutions_pdf = parse_trencin_session_links(resp.text)
 
         votes: list[RawVote] = []
         warnings: list[str] = []
-        if voting_pdf:
-            pdf_resp = client.get(voting_pdf)
-            pdf_resp.raise_for_status()
-            votes, warnings = parse_slovak_voting_pdf(
-                pdf_resp.content,
+        if voting_pdfs:
+            documents: list[tuple[str, bytes]] = []
+            for url in voting_pdfs:
+                pdf_resp = client.get(url)
+                pdf_resp.raise_for_status()
+                documents.append((url, pdf_resp.content))
+            votes, warnings = parse_slovak_voting_pdfs(
+                documents,
                 session_id=stub.session_id,
-                voting_pdf_url=voting_pdf,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
 

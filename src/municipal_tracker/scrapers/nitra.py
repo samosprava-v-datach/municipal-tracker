@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 
 from ..models import RawSession
 from .base import BaseScraper, SessionStub
-from .pdf_voting import parse_slovak_voting_pdf
+from .pdf_voting import find_voting_pdf_urls, parse_slovak_voting_pdfs
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -67,11 +67,11 @@ def parse_nitra_term_page(html_text: str) -> list[SessionStub]:
     return stubs
 
 
-def parse_nitra_session_links(html_text: str) -> tuple[str | None, str | None, str | None]:
-    """Extract (voting_pdf, minutes_pdf, resolutions_pdf) from a Nitra MsZ session page."""
+def parse_nitra_session_links(html_text: str) -> tuple[list[str], str | None, str | None]:
+    """Extract (voting_pdfs, minutes_pdf, resolutions_pdf) from a Nitra MsZ session page."""
     soup = BeautifulSoup(html_text, "lxml")
     content = soup.select_one("main, article, .entry-content") or soup
-    voting_pdf: str | None = None
+    voting_pdfs = find_voting_pdf_urls(content, "https://nitra.sk/")
     minutes_pdf: str | None = None
     resolutions_pdf: str | None = None
 
@@ -79,9 +79,9 @@ def parse_nitra_session_links(html_text: str) -> tuple[str | None, str | None, s
         href = urljoin("https://nitra.sk/", str(a["href"]))
         txt = " ".join(a.get_text(" ", strip=True).split()).casefold()
         low_href = href.casefold()
-        if not voting_pdf and ("hlasovani" in low_href or "hlasovani" in txt):
-            voting_pdf = href
-        elif not minutes_pdf and (
+        if href in voting_pdfs:
+            continue
+        if not minutes_pdf and (
             ("zapisnic" in low_href or "zápisnic" in txt or "zapisnic" in txt)
             and "pracovneho-stretnutia" not in low_href
         ):
@@ -89,7 +89,7 @@ def parse_nitra_session_links(html_text: str) -> tuple[str | None, str | None, s
         elif not resolutions_pdf and ("uzneseni" in low_href or "uzneseni" in txt):
             resolutions_pdf = href
 
-    return voting_pdf, minutes_pdf, resolutions_pdf
+    return voting_pdfs, minutes_pdf, resolutions_pdf
 
 
 def parse_printed_dates(pdf_bytes: bytes) -> list[str]:
@@ -104,7 +104,7 @@ def parse_printed_dates(pdf_bytes: bytes) -> list[str]:
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs_by_id: dict[str, SessionStub] = {}
@@ -127,22 +127,24 @@ class NitraScraper(BaseScraper):
     def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
         resp = client.get(stub.source_url)
         resp.raise_for_status()
-        voting_pdf, minutes_pdf, resolutions_pdf = parse_nitra_session_links(resp.text)
+        voting_pdfs, minutes_pdf, resolutions_pdf = parse_nitra_session_links(resp.text)
 
         votes = []
         warnings: list[str] = []
         session_date = stub.session_date
-        if voting_pdf:
-            pdf_resp = client.get(voting_pdf)
-            pdf_resp.raise_for_status()
-            votes, warnings = parse_slovak_voting_pdf(
-                pdf_resp.content,
+        if voting_pdfs:
+            documents: list[tuple[str, bytes]] = []
+            for url in voting_pdfs:
+                pdf_resp = client.get(url)
+                pdf_resp.raise_for_status()
+                documents.append((url, pdf_resp.content))
+            votes, warnings = parse_slovak_voting_pdfs(
+                documents,
                 session_id=stub.session_id,
-                voting_pdf_url=voting_pdf,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
             # The city mistypes years in page titles (19.11.2026 published as 19.11.2022).
-            printed = parse_printed_dates(pdf_resp.content)
+            printed = parse_printed_dates(documents[0][1])
             if printed and session_date not in printed:
                 warnings.append(f"Page states {session_date}, voting PDF states {printed[0]}")
                 session_date = printed[0]

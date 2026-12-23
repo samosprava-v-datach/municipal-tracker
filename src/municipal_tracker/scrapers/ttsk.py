@@ -10,6 +10,7 @@ import httpx
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
 from .base import BaseScraper, SessionStub
+from .pdf_voting import parse_slovak_voting_pdfs, parse_vote_table_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,19 @@ def parse_session_detail_tree(
                     resolutions_url = url
 
     return vote_specs, minutes_url, resolutions_url
+
+
+def find_voting_attachments(detail_payload: dict[str, object]) -> list[str]:
+    """Return voting PDFs attached to a session, used when votes are not in the API."""
+    urls: list[str] = []
+    for top in detail_payload.get("children") or []:
+        if "priloh" not in str(top.get("name") or "").casefold().replace("í", "i"):
+            continue
+        for att in top.get("children") or []:
+            name = str(att.get("name") or "").casefold()
+            if att.get("href") and "hlasovan" in name and name.endswith(".pdf"):
+                urls.append(_file_url(str(att["href"])))
+    return urls
 
 
 def parse_vote_records(
@@ -317,6 +331,29 @@ class TtskScraper(BaseScraper):
                 )
             )
 
+        attachments = [] if vote_specs else find_voting_attachments(detail)
+        if attachments:
+            documents: list[tuple[str, bytes]] = []
+            for url in attachments:
+                resp = client.get(url)
+                resp.raise_for_status()
+                documents.append((url, resp.content))
+            votes, warnings = parse_slovak_voting_pdfs(
+                documents, session_id=stub.session_id, jurisdiction_slug=self.jurisdiction.slug
+            )
+            if not votes:
+                tables = [
+                    parse_vote_table_pdf(
+                        content,
+                        session_id=stub.session_id,
+                        voting_pdf_url=url,
+                        jurisdiction_slug=self.jurisdiction.slug,
+                    )
+                    for url, content in documents
+                ]
+                votes = [vote for table in tables for vote in table]
+                warnings = [] if votes else warnings
+
         m_num = _SESSION_NUM_RE.match(stub.title)
         session_number = m_num.group(1) if m_num else None
 
@@ -334,4 +371,5 @@ class TtskScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=bool(attachments),
         )

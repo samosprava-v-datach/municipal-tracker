@@ -99,10 +99,10 @@ def parse_bb_egov_table(
 class BanskaBystricaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Banskej Bystrici (CG eGOV + voting PDFs)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, timeout=90.0, **kwargs)
         self._meta: dict[str, dict[str, str | None]] = {}
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:

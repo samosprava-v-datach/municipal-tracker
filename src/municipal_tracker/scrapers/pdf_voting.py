@@ -1,25 +1,43 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
+from urllib.parse import urljoin
 
 import pymupdf
+from bs4 import BeautifulSoup
 
 from ..models import CouncilorVote, RawVote, VoteStatus
 from ..processing import TITLES_RE, name_token_key
 
-_VOTE_NUM_RE = re.compile(r"^Číslo\s+hlasovania\s*:\s*(\d+)", re.I)
-_BOD_RE = re.compile(r"^Číslo\s+bodu\s*:\s*(.*)", re.I)
-_BODY_INTRO_RE = re.compile(r"^Poslanci\s+(?:mestského\s+)?zastupiteľstva\b", re.I)
+_VOTE_NUM_RE = re.compile(
+    r"^(?:Číslo\s+(?:aklamačného\s+)?hlasovania|Hlasovanie\s+číslo)\s*:\s*(\d+)\s*(.*)", re.I
+)
+_BOD_RE = re.compile(r"^(?:Číslo\s+bodu|Bod\s+číslo)\s*:\s*(.*)", re.I)
+_BODY_INTRO_RE = re.compile(
+    r"^Poslanci\s+(?:samosprávneho kraja|(?:mestského\s+)?zastupiteľstva)\b", re.I
+)
+_NOTE_RE = re.compile(r"^Poznámka\s*:\s*(.*)", re.I)
+# Below a list, a bold "3." or "3. Title" opens the next agenda item, whose votes follow.
+_ITEM_NUM_RE = re.compile(r"^\d+\.(?:\s+(.*))?$")
+# Councilors connected by video are listed separately as "name - status".
+_REMOTE_HEADING_RE = re.compile(r"^Hlasovanie poslancov vo videokonferencii", re.I)
+_REMOTE_VOTE_RE = re.compile(
+    r"(.+?)\s+[-–−]\s*(za|proti|zdr[žz]ala?\s+sa|nehlasovala?|nepr[íi]tomn[ýyáa])(?!\w)[\s,;]*",
+    re.I,
+)
 _PAGE_FURNITURE_RE = re.compile(
     r"^(?:\d+(?:\s*/\s*\d+)?|strana\b.*|hlasovanie poslancov"
+    r"|Page \d+ z \d+|Výsledky hlasovania|\d+\.\s?\d+\.\s?\d{4}|file:///.*"
     r"|.*H\.E\.R\..*|.*A\.S\.Partner.*)$",
     re.I,
 )
 # "Za: 17" is a printed total; a bare "Za:" opens the list of councilors.
 _TALLY_RE = re.compile(
-    r"^(za|proti|zdr[žz]ali sa|nehlasovali|pr[íi]tomn[íi]|nepr[íi]tomn[íi])\s*:\s*(\d*)$", re.I
+    r"^((?:hlasovali\s+)?(?:za|proti)|zdr[žz]al[io]? sa|nehlasoval[io]?|pr[íi]tomn[íi]|celkom|spolu"
+    r"|nepr[íi]tomn(?:[íi]|ých)|chýbali na hlasovaní)\s*:\s*(\d*)$",
+    re.I,
 )
 
 _SECTIONS: dict[str, tuple[VoteStatus, str]] = {
@@ -30,7 +48,33 @@ _SECTIONS: dict[str, tuple[VoteStatus, str]] = {
     "nehlasovali": ("NEHLASOVAL", "Nehlasovali"),
     "neprítomní": ("NEPRITOMNY", "Neprítomní"),
     "nepritomni": ("NEPRITOMNY", "Neprítomní"),
+    "hlasovali za": ("ZA", "Hlasovali za"),
+    "hlasovali proti": ("PROTI", "Hlasovali proti"),
+    "zdržal sa": ("ZDRZAL_SA", "Zdržali sa"),
+    "nehlasoval": ("NEHLASOVAL", "Nehlasovali"),
+    "zdržalo sa": ("ZDRZAL_SA", "Zdržali sa"),
+    "nehlasovalo": ("NEHLASOVAL", "Nehlasovali"),
+    "neprítomných": ("NEPRITOMNY", "Neprítomní"),
+    "chýbali na hlasovaní": ("NEPRITOMNY", "Chýbali na hlasovaní"),
 }
+_ROW_STATUSES: tuple[tuple[str, VoteStatus], ...] = (
+    ("za", "ZA"),
+    ("proti", "PROTI"),
+    ("zdržal", "ZDRZAL_SA"),
+    ("zdrzal", "ZDRZAL_SA"),
+    ("nehlasoval", "NEHLASOVAL"),
+    ("neprítomn", "NEPRITOMNY"),
+    ("nepritomn", "NEPRITOMNY"),
+)
+
+
+def parse_row_status(text: str) -> VoteStatus | None:
+    low = " ".join(text.split()).casefold()
+    for prefix, status in _ROW_STATUSES:
+        if low == prefix or (len(prefix) > 5 and low.startswith(prefix)):
+            return status
+    return None
+
 
 _NOISE_PATTERNS = (
     "pozn.",
@@ -102,8 +146,12 @@ def _name_words(text: str) -> int:
     return len([w for w in re.findall(r"[^\W\d_]+", TITLES_RE.sub(" ", text)) if len(w) >= 2])
 
 
-def _read_lines(doc: pymupdf.Document) -> list[_Line]:
-    """Return non-empty text lines in content-stream order, without page headers and footers."""
+def _read_lines(doc: pymupdf.Document, *, visual_order: bool = False) -> list[_Line]:
+    """Return non-empty text lines without page headers and footers.
+
+    By default lines keep the order in which they are stored, which is normally the reading order.
+    `visual_order` sorts them from the top of the page instead.
+    """
     lines: list[tuple[int, str, list[dict]]] = []
     for page_idx, page in enumerate(doc, start=1):
         for block in page.get_text("dict")["blocks"]:
@@ -111,6 +159,8 @@ def _read_lines(doc: pymupdf.Document) -> list[_Line]:
                 text = " ".join("".join(sp["text"] for sp in line["spans"]).split())
                 if text and not _PAGE_FURNITURE_RE.match(text):
                     lines.append((page_idx, text, [s for s in line["spans"] if s["text"].strip()]))
+    if visual_order:
+        lines.sort(key=lambda ln: (ln[0], round(ln[2][0]["bbox"][1]), ln[2][0]["bbox"][0]))
 
     def is_bold(span: dict) -> bool:
         return "bold" in span["font"].lower() or bool(span["flags"] & 16)
@@ -173,6 +223,10 @@ def _extract_names(lines: list[_Line]) -> list[str]:
     Cells wrap anywhere, even inside a surname or across pages, so a line that does not start a
     new name is joined to the cell above it. Text that belongs to no cell is dropped.
     """
+    regular = [line for line in lines if not line.spans[0].bold]
+    if regular and all(_name_words(line.text) >= 2 for line in regular):
+        if not any(sp.bold for line in regular for sp in line.spans):
+            lines = regular  # names are not styled here, so bold text is the next agenda item
     styled = len({sp.bold for line in lines for sp in line.spans}) == 2
 
     cells: list[_Cell] = []
@@ -215,13 +269,16 @@ def _extract_names(lines: list[_Line]) -> list[str]:
 
 
 def _parse_vote_block(
-    block: list[_Line], *, vote_id: str, voting_pdf_url: str
+    block: list[_Line], *, vote_id: str, voting_pdf_url: str, item_title: str = ""
 ) -> tuple[RawVote | None, list[str]]:
     head = block[0]
     vote_number = int(_VOTE_NUM_RE.match(head.text)[1])
     bod = ""
     result: str | None = None
-    title_parts: list[str] = []
+    note = ""
+    remote: list[str] | None = None
+    heading_rest = _VOTE_NUM_RE.match(head.text)[2].strip(" -–")
+    title_parts = [heading_rest] if " " in heading_rest else []
     in_title = True
     totals: dict[VoteStatus, int] = {}
     sections: dict[VoteStatus, list[_Line]] = {}
@@ -231,7 +288,11 @@ def _parse_vote_block(
     for line in block[1:]:
         tally = _TALLY_RE.match(line.text)
         section = _SECTIONS.get(tally[1].casefold()) if tally else None
-        if tally and tally[2]:
+        if _REMOTE_HEADING_RE.match(line.text):
+            remote = []
+        elif remote is not None:
+            remote.append(line.text)
+        elif tally and tally[2]:
             in_title = False
             if section and current is None:
                 totals[section[0]] = int(tally[2])
@@ -245,6 +306,8 @@ def _parse_vote_block(
             in_title = False
         elif m_bod := _BOD_RE.match(line.text):
             bod = m_bod[1].strip()
+        elif m_note := _NOTE_RE.match(line.text):
+            note = m_note[1].strip()
         elif in_title:
             title_parts.append(line.text)
         if current is None:
@@ -262,6 +325,20 @@ def _parse_vote_block(
         names = names[: totals.get(status)]
         records.extend(CouncilorVote(n, status, labels[status]) for n in names)
 
+    for name, label in _REMOTE_VOTE_RE.findall(" ".join(remote or [])):
+        name, status = name.strip(" ,;:"), parse_row_status(label)
+        if not status or not is_valid_person_name(name):
+            continue
+        key = name_token_key(name)
+        # The voting system lists some remote councilors as not voting; the stated vote is valid.
+        records = [
+            r
+            for r in records
+            if r.status != "NEHLASOVAL" or name_token_key(r.councilor_name) != key
+        ]
+        if key not in {name_token_key(r.councilor_name) for r in records}:
+            records.append(CouncilorVote(name, status, label))
+
     where = f"Vote {vote_id} (page {head.page})"
     if not records:
         return None, [f"{where} had 0 parsed councilor records"]
@@ -270,7 +347,11 @@ def _parse_vote_block(
         if got != expected:
             warnings.append(f"{where}: parsed {got} x {status}, document states {expected}")
 
-    title = " ".join(title_parts).strip(" -–") or bod or f"Hlasovanie č. {vote_number}"
+    if item_title and note:
+        item_title = f"{item_title} — {note}"
+    title = (
+        " ".join(title_parts).strip(" -–") or item_title or bod or f"Hlasovanie č. {vote_number}"
+    )
     return (
         RawVote(
             vote_id=vote_id,
@@ -285,39 +366,173 @@ def _parse_vote_block(
     )
 
 
-def parse_slovak_voting_pdf(
-    pdf_bytes: bytes,
-    *,
-    session_id: str,
-    voting_pdf_url: str,
-    jurisdiction_slug: str,
-) -> tuple[list[RawVote], list[str]]:
-    """Parse H.E.R. "HLASOVANIE POSLANCOV" PDFs, where votes flow freely across page breaks.
-
-    Every list is checked against the totals printed in the document; mismatches become warnings.
-    Councilors missing from a vote are added as absent, unless that vote has a mismatch: then
-    somebody listed was not recognized and must not be reported as absent.
-    """
-    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
-        lines = _read_lines(doc)
-
+def _split_votes(lines: list[_Line]) -> list[tuple[str, list[_Line]]]:
+    """Cut a document into (agenda item title, lines of one vote)."""
     starts = [i for i, line in enumerate(lines) if _VOTE_NUM_RE.match(line.text)]
-    votes: list[RawVote] = []
+    item = ""
+    blocks: list[tuple[str, list[_Line]]] = []
+    for start, end in zip([0, *starts], [*starts, len(lines)]):
+        chunk = lines[start:end]
+        listing = next(
+            (i for i, ln in enumerate(chunk) if (m := _TALLY_RE.match(ln.text)) and not m[2]),
+            None if start or 0 in starts else 0,
+        )
+        cut = next(
+            (
+                i
+                for i, ln in enumerate(chunk)
+                if listing is not None
+                and i >= listing
+                and _ITEM_NUM_RE.match(ln.text)
+                and ln.spans[0].bold
+            ),
+            len(chunk),
+        )
+        if chunk and _VOTE_NUM_RE.match(chunk[0].text):
+            blocks.append((item, chunk[:cut]))
+        if cut < len(chunk):
+            first = _ITEM_NUM_RE.match(chunk[cut].text)[1] or ""
+            item = " ".join([first, *(ln.text for ln in chunk[cut + 1 :])]).strip()
+    return blocks
+
+
+def _parse_document(
+    lines: list[_Line], *, url: str, id_prefix: str, first_index: int
+) -> tuple[list[tuple[RawVote, bool]], list[str], int]:
+    """Return (vote, matches the printed totals) pairs, warnings and the last index used."""
+    blocks = _split_votes(lines)
     warnings: list[str] = []
-    incomplete: set[str] = set()
-    for idx, (start, end) in enumerate(zip(starts, [*starts[1:], len(lines)]), start=1):
-        vote_number = _VOTE_NUM_RE.match(lines[start].text)[1]
+    printed = sum(bool(_BODY_INTRO_RE.match(line.text)) for line in lines)
+    if printed > len(blocks) or not blocks:
+        warnings.append(f"{url}: recognized {len(blocks)} votes, document contains {printed}")
+    votes: list[tuple[RawVote, bool]] = []
+    for idx, (item_title, block) in enumerate(blocks, start=first_index):
+        number = _VOTE_NUM_RE.match(block[0].text)[1]
         vote, vote_warnings = _parse_vote_block(
-            lines[start:end],
-            vote_id=f"{jurisdiction_slug}-{session_id}-{vote_number}-{idx}",
-            voting_pdf_url=voting_pdf_url,
+            block,
+            vote_id=f"{id_prefix}-{number}-{idx}",
+            voting_pdf_url=url,
+            item_title=item_title,
         )
         warnings.extend(vote_warnings)
         if vote:
+            votes.append((vote, not vote_warnings))
+    return votes, warnings, first_index + len(blocks) - 1
+
+
+def parse_slovak_voting_pdfs(
+    documents: Iterable[tuple[str, bytes]], *, session_id: str, jurisdiction_slug: str
+) -> tuple[list[RawVote], list[str]]:
+    """Parse the H.E.R. "HLASOVANIE POSLANCOV" PDFs (url, content) of one session.
+
+    Votes flow freely across page breaks. Every list is checked against the totals printed in the
+    document; mismatches become warnings. Councilors missing from a vote are added as absent,
+    unless that vote has a mismatch: then somebody listed was not recognized and must not be
+    reported as absent.
+    """
+    votes: list[RawVote] = []
+    warnings: list[str] = []
+    incomplete: set[str] = set()
+    seen: set[tuple[int, frozenset[tuple[str, str]]]] = set()
+    count = 0
+    for url, content in documents:
+        context = {
+            "url": url,
+            "id_prefix": f"{jurisdiction_slug}-{session_id}",
+            "first_index": count + 1,
+        }
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            parsed, doc_warnings, last = _parse_document(_read_lines(doc), **context)
+            if doc_warnings:
+                # Some files store parts of a page out of order; the printed totals tell.
+                retry = _parse_document(_read_lines(doc, visual_order=True), **context)
+                if len(retry[1]) < len(doc_warnings):
+                    parsed, doc_warnings, last = retry
+        warnings.extend(doc_warnings)
+        count = last
+        for vote, complete in parsed:
+            ballots = frozenset((r.councilor_name, r.status) for r in vote.records)
+            if (vote.vote_number, ballots) in seen:
+                continue  # the same results published in two files
+            seen.add((vote.vote_number, ballots))
             votes.append(vote)
-            if vote_warnings:
+            if not complete:
                 incomplete.add(vote.vote_id)
     return backfill_absent_councilors(votes, skip_vote_ids=incomplete), warnings
+
+
+def parse_slovak_voting_pdf(
+    pdf_bytes: bytes, *, session_id: str, voting_pdf_url: str, jurisdiction_slug: str
+) -> tuple[list[RawVote], list[str]]:
+    """Parse a session published as a single PDF; see parse_slovak_voting_pdfs."""
+    return parse_slovak_voting_pdfs(
+        [(voting_pdf_url, pdf_bytes)], session_id=session_id, jurisdiction_slug=jurisdiction_slug
+    )
+
+
+_TABLE_HEAD_RE = re.compile(
+    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*bod\s*č\.\s*([^-]*?)\s*-\s*(.+)", re.I
+)
+_TABLE_NOISE_RE = re.compile(r"^(?:\d+|osobne|Hlasovanie\s*č\..*|[A-Z][a-z]{2} \d+; .*)$")
+
+
+def parse_vote_table_pdf(
+    pdf_bytes: bytes, *, session_id: str, voting_pdf_url: str, jurisdiction_slug: str
+) -> list[RawVote]:
+    """Parse reports with one table per vote: a councilor per row, the ballot in the last column."""
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        lines = _read_lines(doc)
+    rows: list[list[_Line]] = []
+    for line in sorted(lines, key=lambda ln: (ln.page, ln.y)):
+        if rows and rows[-1][0].page == line.page and line.y - rows[-1][0].y <= 4.0:
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+
+    votes: dict[int, RawVote] = {}
+    header: list[str] = []
+    number, title, bod = 0, "", ""
+    for row in rows:
+        cells = [ln.text for ln in sorted(row, key=lambda ln: ln.spans[0].x0)]
+        joined = " ".join(cells)
+        if m := _TABLE_HEAD_RE.search(joined):
+            number, bod, title = int(m[1]), m[2].strip("."), m[3].strip()
+            continue
+        status = parse_row_status(cells[-1])
+        name = " ".join(c for c in cells[:-1] if not _TABLE_NOISE_RE.match(c)).strip(" ,;:")
+        if status is None or not is_valid_person_name(name):
+            if not votes:
+                header.append(joined)
+            continue
+        if m := re.search(r"Hlasovanie\s*č\.\s*(\d+)", joined):
+            number = int(m[1])
+            title = title or " — ".join(h for h in header[1:] if not h.startswith("Titul"))
+        vote = votes.setdefault(
+            number,
+            RawVote(
+                vote_id=f"{jurisdiction_slug}-{session_id}-{number}",
+                vote_number=number,
+                title=title or f"Hlasovanie č. {number}",
+                result=None,
+                source_url=f"{voting_pdf_url}#page={row[0].page}",
+                agenda_item=f"Bod {bod}" if bod else None,
+            ),
+        )
+        vote.records.append(CouncilorVote(name, status, cells[-1]))
+    return list(votes.values())
+
+
+def find_voting_pdf_urls(soup: BeautifulSoup, base_url: str) -> list[str]:
+    """Return every linked voting PDF; a session continued on another day has several."""
+    by_name: list[str] = []
+    by_label: list[str] = []
+    for a in soup.select("a[href$='.pdf']"):
+        url = urljoin(base_url, str(a["href"]))
+        if "hlasovani" in url.rsplit("/", 1)[-1].casefold():
+            by_name.append(url)
+        elif "hlasovani" in a.get_text().casefold():
+            by_label.append(url)
+    return list(dict.fromkeys(by_name or by_label))
 
 
 def backfill_absent_councilors(

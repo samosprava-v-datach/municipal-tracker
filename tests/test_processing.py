@@ -176,6 +176,19 @@ def test_missing_a_whole_session_counts_as_absence_only_during_membership(tmp_pa
     assert totals == {"Jana Nová": (3, 1), "Peter Starý": (2, 0), "Eva Mladá": (1, 0)}
 
 
+def test_absences_use_members_known_from_sessions_with_complete_rosters(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "ttsk"
+    both = dict.fromkeys(["Jana Nová", "Peter Starý"], "ZA")
+    write_session(raw_dir, 1, "2022-2026", both)
+    write_session(raw_dir, 2, "2022-2026", {"Jana Nová": "ZA"}, absences_inferred=True)
+    write_session(raw_dir, 3, "2022-2026", both)
+
+    process_jurisdiction("ttsk", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "ttsk")
+    assert rows["2022-2026", "Peter Starý"]["votes_absent"] == 1
+    assert rows["2022-2026", "Jana Nová"]["votes_absent"] == 0
+
+
 def test_complete_rosters_are_not_extended(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "bsk"
     for number, names in enumerate([["Jana Nová"], ["Peter Starý"], ["Jana Nová"]], start=1):
