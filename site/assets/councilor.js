@@ -9,6 +9,7 @@ import {
   formatPct,
   formatSkDate,
   getParam,
+  joinCouncilorVotes,
   normalizeText,
   setParam,
 } from "./common.js";
@@ -28,6 +29,7 @@ const state = {
   visibleLimit: PAGE_SIZE,
   manifest: null,
   detail: null,
+  votes: [],
 };
 
 function levelBadge(level) {
@@ -37,7 +39,7 @@ function levelBadge(level) {
 }
 
 function getWindowFilteredVotes() {
-  const votes = state.detail?.recent_votes || [];
+  const votes = state.votes;
   if (!votes.length || state.windowKey === "full") return votes;
 
   const dates = votes.map((v) => v.session_date).filter(Boolean).sort();
@@ -357,9 +359,13 @@ async function loadTermDetail() {
   state.visibleLimit = PAGE_SIZE;
   state.sessionFilter = "all";
   try {
-    state.detail = await fetchJson(
-      `${DATA_ROOT}/${state.city}/terms/${state.termId}/councilors/${state.councilorKey}.json`,
-    );
+    const termRoot = `${DATA_ROOT}/${state.city}/terms/${state.termId}`;
+    const [detail, votesBundle] = await Promise.all([
+      fetchJson(`${termRoot}/councilors/${state.councilorKey}.json`),
+      fetchJson(`${termRoot}/votes.json`),
+    ]);
+    state.detail = detail;
+    state.votes = joinCouncilorVotes(votesBundle.votes, detail.vote_statuses);
     renderAll();
   } catch (err) {
     $("meta").textContent = `Pre obdobie ${state.termId} nemá tento poslanec záznamy (${err.message}).`;

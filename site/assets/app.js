@@ -9,6 +9,7 @@ import {
   formatPct,
   formatSkDate,
   getParam,
+  joinCouncilorVotes,
   normalizeText,
   setParam,
 } from "./common.js";

@@ -103,3 +103,22 @@ function triggerDownload(filename, blob) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** Votes of one councilor, newest first: vote details of the term joined with their ballots. */
+export function joinCouncilorVotes(termVotes, voteStatuses) {
+  return termVotes
+    .filter((v) => v.vote_id in voteStatuses)
+    .map((v) => ({
+      session_id: v.session_id,
+      session_date: v.session_date,
+      session_title: v.session_title,
+      vote_number: v.vote_number,
+      vote_title: v.vote_title,
+      agenda_item: v.agenda_item,
+      material_url: v.material_url,
+      minutes_url: v.minutes_url,
+      resolutions_url: v.resolutions_url,
+      status: voteStatuses[v.vote_id],
+      source_url: v.source_url,
+    }));
+}
