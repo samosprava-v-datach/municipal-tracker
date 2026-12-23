@@ -5,11 +5,13 @@ from pathlib import Path
 from ..registry import get_jurisdiction
 from .base import BaseScraper
 from .bratislava import BratislavaScraper
+from .bsk import BskScraper
 from .trnava import TrnavaScraper
 from .ttsk import TtskScraper
 
 SCRAPER_CLASSES: dict[str, type[BaseScraper]] = {
     "bratislava": BratislavaScraper,
+    "bsk": BskScraper,
     "trnava": TrnavaScraper,
     "ttsk": TtskScraper,
 }

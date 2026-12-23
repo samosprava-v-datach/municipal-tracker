@@ -43,9 +43,9 @@ JURISDICTIONS: dict[str, Jurisdiction] = {
         level="region",
         okres=None,
         kraj="Bratislavský kraj",
-        official_portal_url="https://bratislavskykraj.sk/urad-bsk/zastupitelstvo/",
-        group_label="Poslanecký klub",
-        status="planned",
+        official_portal_url="https://zastupitelstvo.bratislavskykraj.sk/zastupitelstvo/",
+        group_label="Volebný obvod",
+        status="active",
     ),
     "kosice": Jurisdiction(
         slug="kosice",
