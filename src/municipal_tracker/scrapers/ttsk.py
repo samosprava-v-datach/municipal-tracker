@@ -10,6 +10,7 @@ import httpx
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
 from .base import BaseScraper, SessionStub
+from .pdf_voting import parse_slovak_voting_pdfs, parse_vote_table_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ ORG_HASH = "vuctrnava"
 COUNCILORS_MENU_ID = 100
 
 _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
+_PERSONAL_NUMBER_RE = re.compile(r",?\s*Osobné číslo:\s*\d+", re.I)
 
 
 def parse_iso_date(value: str | None) -> str | None:
@@ -117,6 +119,19 @@ def parse_session_detail_tree(
     return vote_specs, minutes_url, resolutions_url
 
 
+def find_voting_attachments(detail_payload: dict[str, object]) -> list[str]:
+    """Return voting PDFs attached to a session, used when votes are not in the API."""
+    urls: list[str] = []
+    for top in detail_payload.get("children") or []:
+        if "priloh" not in str(top.get("name") or "").casefold().replace("í", "i"):
+            continue
+        for att in top.get("children") or []:
+            name = str(att.get("name") or "").casefold()
+            if att.get("href") and "hlasovan" in name and name.endswith(".pdf"):
+                urls.append(_file_url(str(att["href"])))
+    return urls
+
+
 def parse_vote_records(
     vote_payload: dict[str, object],
     *,
@@ -125,12 +140,14 @@ def parse_vote_records(
     """Parse GetDZHlas JSON into unified CouncilorVote records + warnings."""
     records: list[CouncilorVote] = []
     warnings: list[str] = []
+    seen: set[str] = set()
     for row in vote_payload.get("children") or []:
         if not isinstance(row, dict):
             continue
-        name = " ".join(str(row.get("Name") or "").split())
-        if not name:
+        name = " ".join(_PERSONAL_NUMBER_RE.sub("", str(row.get("Name") or "")).split())
+        if not name or name in seen:  # the API returns some votes twice
             continue
+        seen.add(name)
         status, raw_label = normalize_ttsk_vote_status(row)
         if status is None:
             warnings.append(f"Vote {vote_id}: unrecognized status flags for '{name}'")
@@ -173,6 +190,8 @@ def parse_councilors_payload(
 class TtskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Trnavského samosprávneho kraja (osam.trnava-vuc.sk)."""
 
+    parser_version = 2
+
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.max_vote_workers = max_vote_workers
@@ -197,7 +216,7 @@ class TtskScraper(BaseScraper):
 
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
         terms = self._fetch_terms(client)
-        seen_names: set[str] = set()
+        seen_names: set[tuple[str, str]] = set()
         all_councilors: list[CouncilorMeta] = []
 
         for term in terms:
@@ -206,7 +225,7 @@ class TtskScraper(BaseScraper):
                 f"GetOSamWebPerson/{ORG_HASH}/{term['id']}/{COUNCILORS_MENU_ID}",
             )
             for c in parse_councilors_payload(payload, term_name=term["nazov"]):
-                key = c.full_name.casefold()
+                key = (c.full_name.casefold(), term["nazov"])
                 if key in seen_names:
                     continue
                 seen_names.add(key)
@@ -312,6 +331,29 @@ class TtskScraper(BaseScraper):
                 )
             )
 
+        attachments = [] if vote_specs else find_voting_attachments(detail)
+        if attachments:
+            documents: list[tuple[str, bytes]] = []
+            for url in attachments:
+                resp = client.get(url)
+                resp.raise_for_status()
+                documents.append((url, resp.content))
+            votes, warnings = parse_slovak_voting_pdfs(
+                documents, session_id=stub.session_id, jurisdiction_slug=self.jurisdiction.slug
+            )
+            if not votes:
+                tables = [
+                    parse_vote_table_pdf(
+                        content,
+                        session_id=stub.session_id,
+                        voting_pdf_url=url,
+                        jurisdiction_slug=self.jurisdiction.slug,
+                    )
+                    for url, content in documents
+                ]
+                votes = [vote for table in tables for vote in table]
+                warnings = [] if votes else warnings
+
         m_num = _SESSION_NUM_RE.match(stub.title)
         session_number = m_num.group(1) if m_num else None
 
@@ -329,4 +371,5 @@ class TtskScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=bool(attachments),
         )

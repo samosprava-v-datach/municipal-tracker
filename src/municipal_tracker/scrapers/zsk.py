@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
 from .base import BaseScraper, SessionStub
+from .pdf_voting import backfill_absent_councilors, parse_vote_table_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -174,9 +175,7 @@ def parse_zsk_vote_xml(
 
     topic_el = root.find("Topic")
     topic_num = (
-        (topic_el.attrib.get("number") or "").strip().rstrip(".")
-        if topic_el is not None
-        else ""
+        (topic_el.attrib.get("number") or "").strip().rstrip(".") if topic_el is not None else ""
     )
     topic_text = " ".join((topic_el.text or "").split()) if topic_el is not None else ""
     comment_el = root.find("Comment")
@@ -229,11 +228,13 @@ def parse_zsk_vote_xml(
 class ZskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Žilinského samosprávneho kraja (zilinskazupa.sk)."""
 
+    parser_version = 2
+
     def __init__(self, *args, max_vote_workers: int = 8, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.max_vote_workers = max_vote_workers
         self._session_meta: dict[str, dict[str, str]] = {}
-        self._discovered_clubs: dict[str, tuple[str, str]] = {}
+        self._discovered_clubs: dict[tuple[str, str], str] = {}
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []
@@ -293,6 +294,12 @@ class ZskScraper(BaseScraper):
                 seen_urls.add(u)
                 vote_urls.append(u)
 
+        # Session 5/2023 was published as PDFs; the index links them on the retired zask.sk host
+        pdf_urls = [
+            re.sub(r"^https?://[^/]+", ZSK_HOST, urljoin(stub.source_url, str(a["href"])))
+            for a in soup.find_all("a", href=re.compile(r"hlasovanie-\d+\.pdf$", re.I))
+        ]
+
         def _fetch_one(u: str) -> tuple[str, str]:
             r = client.get(u)
             r.raise_for_status()
@@ -323,9 +330,22 @@ class ZskScraper(BaseScraper):
                 )
             warnings.extend(vwarn)
             for cname, club in clubs.items():
-                self._discovered_clubs.setdefault(cname, (club, term_id))
+                self._discovered_clubs.setdefault((cname, term_id), club)
             if raw_vote is not None:
                 votes.append(raw_vote)
+        pdf_votes: list[RawVote] = []
+        for url in dict.fromkeys(pdf_urls):
+            resp = client.get(url)
+            resp.raise_for_status()
+            pdf_votes.extend(
+                parse_vote_table_pdf(
+                    resp.content,
+                    session_id=stub.session_id,
+                    voting_pdf_url=url,
+                    jurisdiction_slug=self.jurisdiction.slug,
+                )
+            )
+        votes.extend(backfill_absent_councilors(pdf_votes))
 
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,
@@ -341,6 +361,7 @@ class ZskScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=bool(pdf_votes),
         )
 
     def collect(
@@ -361,15 +382,8 @@ class ZskScraper(BaseScraper):
                     email=None,
                     term_id=term_id,
                     source_url=f"{ZSK_HOST}/samosprava/zastupitelstvo-zsk/poslanci-zastupitelstva-zsk/",
-                ).as_dict()
-                for name, (club, term_id) in sorted(self._discovered_clubs.items())
+                )
+                for (name, term_id), club in sorted(self._discovered_clubs.items())
             ]
-            self._write_json(
-                self.raw_dir / "councilors.json",
-                {
-                    "jurisdiction_slug": self.jurisdiction.slug,
-                    "fetched_at_utc": datetime.now(UTC).isoformat(),
-                    "councilors": councilors,
-                },
-            )
+            self._save_councilors(councilors)
         return counts

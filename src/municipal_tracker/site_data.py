@@ -480,6 +480,7 @@ def build_site_data(
             continue
 
         j_out_dir = out_assets_data_dir / j.slug
+        stale = set((j_out_dir / "terms").rglob("*.json"))
         default_term = terms[0]
 
         _write_json(
@@ -492,6 +493,10 @@ def build_site_data(
                 "default_term_id": default_term,
             },
         )
+
+        def _write_term_json(path: Path, payload: object) -> None:
+            _write_json(path, payload)
+            stale.discard(path)
 
         term_overviews_full: dict[str, dict[str, object]] = {}
 
@@ -513,11 +518,11 @@ def build_site_data(
                         absence_mode=absence_mode,
                         generated_at_utc=generated_at_utc,
                     )
-                    _write_json(term_dir / f"overview_{window}_{absence_mode}.json", ov)
+                    _write_term_json(term_dir / f"overview_{window}_{absence_mode}.json", ov)
                     if window == "full" and absence_mode == "abs0n":
                         term_overviews_full[term_id] = ov
 
-            _write_json(
+            _write_term_json(
                 term_dir / "sessions.json",
                 {
                     "term_id": term_id,
@@ -531,7 +536,7 @@ def build_site_data(
                 term_id=term_id,
                 generated_at_utc=generated_at_utc,
             )
-            _write_json(term_dir / "votes.json", votes_bundle)
+            _write_term_json(term_dir / "votes.json", votes_bundle)
 
             alignment_by_councilor = _compute_voting_alignment(term_cv)
 
@@ -571,7 +576,7 @@ def build_site_data(
                     }
                     for r in vote_slice
                 ]
-                _write_json(
+                _write_term_json(
                     term_dir / "councilors" / f"{ckey}.json",
                     {
                         "term_id": term_id,
@@ -587,6 +592,10 @@ def build_site_data(
                         "recent_votes": recent,
                     },
                 )
+
+        # Drop bundles of councilors or terms that are no longer in the data
+        for path in stale:
+            path.unlink()
 
         # Pick the most representative term for cross-city comparison (prefer >= 3 sessions)
         compare_term = next(

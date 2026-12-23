@@ -66,7 +66,7 @@ def test_parse_nitra_and_zilina_links() -> None:
     </main>
     """
     vp, mp, rp = parse_nitra_session_links(nitra_sess)
-    assert vp and vp.endswith("Hlasovania-2.pdf")
+    assert [u.rsplit("/", 1)[1] for u in vp] == ["Hlasovania-2.pdf"]
     assert mp and mp.endswith("Zapisnica-2.pdf")
     assert rp and rp.endswith("Uznesenia-2.pdf")
 
@@ -75,6 +75,6 @@ def test_parse_nitra_and_zilina_links() -> None:
     <a href="https://zilina.sk/wp-content/uploads/2026/12/Uznesenia.pdf">Uznesenia</a>
     """
     zvp, zmp, zrp = parse_zilina_session_links(zilina_sess)
-    assert zvp and zvp.endswith("hlasovanie-2.-MZ.pdf")
+    assert [u.rsplit("/", 1)[1] for u in zvp] == ["hlasovanie-2.-MZ.pdf"]
     assert zmp is None
     assert zrp and zrp.endswith("Uznesenia.pdf")

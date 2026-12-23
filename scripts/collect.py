@@ -4,7 +4,8 @@ import argparse
 import logging
 from pathlib import Path
 
-from municipal_tracker.scrapers import SCRAPER_CLASSES, create_scraper
+from municipal_tracker.collection import collect_jurisdictions
+from municipal_tracker.scrapers import SCRAPER_CLASSES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,14 +46,15 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     slugs = sorted(SCRAPER_CLASSES) if args.jurisdiction == "all" else [args.jurisdiction]
-    for slug in slugs:
-        scraper = create_scraper(slug, args.raw_dir)
-        counts = scraper.collect(
-            force=args.force,
-            limit=args.limit,
-            skip_future=not args.include_future,
-        )
-        print(f"[{slug}] {counts}")
+    failed = collect_jurisdictions(
+        slugs,
+        args.raw_dir,
+        force=args.force,
+        limit=args.limit,
+        skip_future=not args.include_future,
+    )
+    if failed:
+        raise SystemExit(f"Failed: {', '.join(failed)}")
 
 
 if __name__ == "__main__":

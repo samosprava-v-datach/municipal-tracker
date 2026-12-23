@@ -129,7 +129,7 @@ def test_parse_councilors_page_extracts_districts() -> None:
       </p>
     </div>
     """
-    councilors = parse_councilors_page(html)
+    councilors = parse_councilors_page(html, term_id="2026-2030")
     assert len(councilors) == 2
     assert councilors[0].full_name == "Katarína Ďurková"
     assert councilors[0].group == "Volebný obvod č. 1: Trnava – stred"

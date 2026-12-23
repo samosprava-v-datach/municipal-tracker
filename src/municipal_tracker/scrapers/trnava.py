@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import unicodedata
+from dataclasses import replace
 from datetime import UTC, datetime
 from urllib.parse import urljoin
 
 import httpx
+import pymupdf
 from bs4 import BeautifulSoup, Tag
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
@@ -292,7 +295,108 @@ def parse_session_page(
     )
 
 
-def parse_councilors_page(html_text: str) -> list[CouncilorMeta]:
+_GRID_SYMBOLS: dict[str, tuple[VoteStatus, str]] = {
+    "+": ("ZA", "Za"),
+    "-": ("PROTI", "Proti"),
+    "–": ("PROTI", "Proti"),
+    "0": ("ZDRZAL_SA", "Zdržal sa"),
+    "N": ("NEHLASOVAL", "Nehlasoval"),
+    "A": ("NEPRITOMNY", "Neprítomný"),
+}
+_GRID_TOTALS = {"Za": "ZA", "Proti": "PROTI", "Zdržal sa": "ZDRZAL_SA", "Zdržalo sa": "ZDRZAL_SA"}
+
+
+def parse_grid_pdf(
+    pdf_bytes: bytes,
+    *,
+    session_id: str,
+    voting_pdf_url: str,
+    full_names: dict[str, str],
+    jurisdiction_slug: str = "trnava",
+) -> tuple[list[RawVote], list[str]]:
+    """Parse the voting grid (a row per vote, a column per councilor) used when votes are not
+    on the session page. The grid has surnames only; `full_names` maps them to full names.
+    """
+    votes: list[RawVote] = []
+    warnings: list[str] = []
+    columns: list[tuple[float, str]] = []
+    totals: list[tuple[float, str]] = []
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        pages = [
+            [
+                (line["bbox"], " ".join("".join(s["text"] for s in line["spans"]).split()), line)
+                for block in page.get_text("dict")["blocks"]
+                for line in block.get("lines", [])
+            ]
+            for page in doc
+        ]
+    for page_no, cells in enumerate(pages, start=1):
+        rotated = [
+            ((b[0] + b[2]) / 2, t) for b, t, line in cells if t and abs(line["dir"][1]) > 0.9
+        ]
+        if any(t == "Za" for _, t in rotated):
+            rotated.sort()
+            za = next(i for i, (_, t) in enumerate(rotated) if t == "Za")
+            skip = {"Poradie", "Bod programu", "Číslo materiálu"}
+            columns = [c for c in rotated[:za] if c[1] not in skip]
+            totals = [c for c in rotated[za:] if c[1] in _GRID_TOTALS]
+        if not columns:
+            continue
+        left = columns[0][0] - 9.0
+
+        rows: list[tuple[float, dict[str, CouncilorVote]]] = []
+        level = [(b, t) for b, t, line in cells if t and abs(line["dir"][1]) < 0.1]
+        for box, text in sorted(level, key=lambda c: c[0][1]):
+            x = (box[0] + box[2]) / 2
+            distance, surname = min((abs(x - cx), name) for cx, name in columns)
+            if text not in _GRID_SYMBOLS or distance > 7.0:
+                continue
+            if not rows or box[1] - rows[-1][0] > 6.0:
+                rows.append((box[1], {}))
+            status, label = _GRID_SYMBOLS[text]
+            name = full_names.get(surname, surname)
+            rows[-1][1][surname] = CouncilorVote(name, status, label)
+
+        rows = [row for row in rows if len(row[1]) > len(columns) / 2]
+        for idx, (y, ballots) in enumerate(rows):
+            bottom = rows[idx + 1][0] if idx + 1 < len(rows) else y + 40.0
+            title_cells = [
+                (b[1], b[0], t) for b, t in level if b[0] < left and y - 6.0 <= b[1] < bottom - 6.0
+            ]
+            title = " ".join(t for *_, t in sorted(title_cells, key=lambda c: (round(c[0]), c[1])))
+            number = len(votes) + 1
+            vote_id = f"{jurisdiction_slug}-{session_id}-{number}"
+            records = list(ballots.values())
+            missing = [name for _, name in columns if name not in ballots]
+            if missing:
+                warnings.append(f"Vote {vote_id}: no ballot found for {', '.join(missing)}")
+            for cx, label in totals:
+                expected = next(
+                    (t for b, t in level if abs((b[0] + b[2]) / 2 - cx) < 8 and abs(b[1] - y) < 6),
+                    None,
+                )
+                got = sum(r.status == _GRID_TOTALS[label] for r in records)
+                if expected is not None and expected != str(got):
+                    warnings.append(
+                        f"Vote {vote_id}: parsed {got} x {label}, document states {expected}"
+                    )
+            votes.append(
+                RawVote(
+                    vote_id=vote_id,
+                    vote_number=number,
+                    title=title or f"Hlasovanie #{number}",
+                    result=None,
+                    source_url=f"{voting_pdf_url}#page={page_no}",
+                    records=records,
+                )
+            )
+    unknown = sorted({name for _, name in columns} - full_names.keys())
+    if unknown:
+        warnings.append(f"No full name known for {', '.join(unknown)}")
+    return votes, warnings
+
+
+def parse_councilors_page(html_text: str, *, term_id: str) -> list[CouncilorMeta]:
     """Parse current Trnava councilors and their electoral districts (volebné obvody)."""
     soup = BeautifulSoup(html_text, "lxml")
     content = soup.select_one("#skiplink-content") or soup
@@ -337,7 +441,7 @@ def parse_councilors_page(html_text: str) -> list[CouncilorMeta]:
                         full_name=name,
                         group=current_district,
                         email=email,
-                        term_id="2022-2026",
+                        term_id=term_id,
                         source_url=COUNCILORS_URL,
                     )
                 )
@@ -377,13 +481,39 @@ class TrnavaScraper(BaseScraper):
     def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
         resp = client.get(stub.source_url)
         resp.raise_for_status()
-        return parse_session_page(
+        session = parse_session_page(
             resp.text,
             stub,
             jurisdiction_slug=self.jurisdiction.slug,
         )
+        grid_url = _extract_first_download_url(BeautifulSoup(resp.text, "lxml"), "hlasovanie")
+        if session.votes or not grid_url:
+            return session
+        pdf_resp = client.get(grid_url)
+        pdf_resp.raise_for_status()
+        votes, warnings = parse_grid_pdf(
+            pdf_resp.content,
+            session_id=stub.session_id,
+            voting_pdf_url=grid_url,
+            full_names=self._names_by_surname(session.term_id),
+            jurisdiction_slug=self.jurisdiction.slug,
+        )
+        return replace(session, votes=votes, warnings=[*session.warnings, *warnings])
+
+    def _names_by_surname(self, term_id: str) -> dict[str, str]:
+        """Map surnames to "Surname Firstname" as recorded in cached sessions of the term."""
+        names: set[str] = set()
+        for path in self.sessions_dir.glob("*.json"):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data["term_id"] == term_id:
+                names |= {r["councilor_name"] for v in data["votes"] for r in v["records"]}
+        by_surname: dict[str, list[str]] = {}
+        for name in names:
+            by_surname.setdefault(name.split()[0], []).append(name)
+        return {surname: found[0] for surname, found in by_surname.items() if len(found) == 1}
 
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
         resp = client.get(COUNCILORS_URL)
         resp.raise_for_status()
-        return parse_councilors_page(resp.text)
+        today = datetime.now(UTC).date().isoformat()
+        return parse_councilors_page(resp.text, term_id=infer_municipal_term(today))

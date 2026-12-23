@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -177,7 +178,7 @@ class PskScraper(BaseScraper):
 
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
         out: list[CouncilorMeta] = []
-        seen: set[str] = set()
+        seen: set[tuple[str, str | None]] = set()
         for page in range(1, 20):
             resp = client.post(
                 f"{PSK_API_BASE}/parliament-member/html",
@@ -190,6 +191,8 @@ class PskScraper(BaseScraper):
                 break
             for row in rows:
                 raw_name = " ".join(str(row.get("name") or "").split())
+                # The portal tells apart repeated entries as "Mihaľ Patrik 2022"
+                raw_name = re.sub(r"\s+\d{4}$", "", raw_name)
                 if not raw_name:
                     continue
                 # API returns "Surname Firstname"; flip if 2 words for display consistency
@@ -197,16 +200,16 @@ class PskScraper(BaseScraper):
                 display = f"{parts[1]} {parts[0]}" if len(parts) == 2 else raw_name
                 tb = " ".join(str(row.get("title_before") or "").split())
                 full_name = f"{tb} {display}".strip() if tb else display
-                key = display.casefold()
-                if key in seen:
-                    continue
-                seen.add(key)
                 club = normalize_psk_club(str(row.get("parliamentary_club") or ""))
                 region = " ".join(str(row.get("region") or "").split()) or None
                 group = club or (f"Okres {region}" if region else None)
                 pf = str(row.get("election_period_from") or "").strip()
                 pt = str(row.get("election_period_to") or "").strip()
                 term_id = f"{pf}-{pt}" if pf and pt else None
+                key = (display.casefold(), term_id)
+                if key in seen:
+                    continue
+                seen.add(key)
                 out.append(
                     CouncilorMeta(
                         councilor_id=str(row.get("id") or full_name),

@@ -21,9 +21,25 @@ KSK_INDEX_URL = f"{KSK_HOST}/Home/Zasadnutia"
 
 _DATE_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 _VOTE_HEAD_RE = re.compile(
-    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*Bod\s*č\.\s*([^\-\n]+?)\s*-\s*(.+)",
-    re.I,
+    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*Bod\s*č\.\s*([^\-\n]+?)\s*-\s*"
+    r"(.+?)\s*(?:\(\s*Poznámka|Zasadnutie\s*č\.|Riadok|$)",
+    re.I | re.S,
 )
+
+# Reports from 2022-2026 embed Arial without a Unicode map, so text extraction returns glyph
+# indices. ASCII glyphs sit 29 below their code point; the rest follow Arial's glyph order.
+# fmt: off
+_ARIAL_GLYPHS: dict[int, str] = {
+    98: "Ä", 101: "É", 103: "Ö", 104: "Ü", 105: "á", 108: "ä", 112: "é", 115: "ë",
+    116: "í", 121: "ó", 123: "ô", 124: "ö", 126: "ú", 129: "ü", 134: "§", 139: "©",
+    177: "–", 178: "—", 179: "“", 180: "”", 181: "‘", 182: "’", 196: "„", 200: "Á",
+    203: "Í", 207: "Ó", 208: "Ô", 210: "Ú", 225: "ł", 226: "Š", 227: "š", 228: "Ž",
+    229: "ž", 233: "Ý", 234: "ý", 253: "Č", 254: "č", 262: "Ď", 263: "ď", 267: "Ě",
+    268: "ě", 269: "Ĺ", 270: "ĺ", 271: "Ľ", 272: "ľ", 277: "Ň", 278: "ň", 279: "Ő",
+    280: "ő", 281: "Ŕ", 282: "ŕ", 283: "Ř", 284: "ř", 289: "Ť", 290: "ť", 291: "Ů",
+    292: "ů", 293: "Ű", 294: "ű",
+}
+# fmt: on
 
 _VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "za": ("ZA", "Za"),
@@ -62,6 +78,39 @@ def parse_ksk_date(text: str) -> str | None:
     return f"{y:04d}-{mo:02d}-{d:02d}"
 
 
+def decode_arial_glyphs(text: str) -> str:
+    """Turn glyph indices of an Arial font without a Unicode map back into text."""
+    return "".join(
+        _ARIAL_GLYPHS.get(ord(ch)) or (chr(ord(ch) + 29) if 3 <= ord(ch) <= 97 else "\ufffd")
+        for ch in text
+    )
+
+
+def _fonts_without_unicode(doc: pymupdf.Document, page: pymupdf.Page) -> set[str]:
+    return {
+        basefont.split("+")[-1]
+        for xref, _ext, _type, basefont, _name, encoding in page.get_fonts()
+        if encoding == "Identity-H" and "ToUnicode" not in doc.xref_object(xref)
+    }
+
+
+def _read_cells(doc: pymupdf.Document, page: pymupdf.Page) -> list[tuple[float, float, str]]:
+    """Return (y, x, text) per text line; a line holds one table cell."""
+    undecoded = _fonts_without_unicode(doc, page)
+    cells: list[tuple[float, float, str]] = []
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", []):
+            text = "".join(
+                decode_arial_glyphs(sp["text"]) if sp["font"] in undecoded else sp["text"]
+                for sp in line["spans"]
+            )
+            text = " ".join(text.split())
+            if text:
+                x, y = line["bbox"][:2]
+                cells.append((float(y), float(x), text))
+    return cells
+
+
 def parse_ksk_vote_pdf(
     pdf_bytes: bytes,
     *,
@@ -74,7 +123,8 @@ def parse_ksk_vote_pdf(
     if len(doc) == 0:
         return None, [f"Vote {vote_id}: empty PDF"]
 
-    full_text = "\n".join(page.get_text("text") for page in doc)
+    pages = [_read_cells(doc, page) for page in doc]
+    full_text = "\n".join(text for cells in pages for _y, _x, text in sorted(cells))
     m_head = _VOTE_HEAD_RE.search(full_text)
     if m_head:
         try:
@@ -91,17 +141,7 @@ def parse_ksk_vote_pdf(
     # Extract rows by grouping spans on the same visual line (y coordinate)
     records: list[CouncilorVote] = []
     seen_names: set[str] = set()
-    for page in doc:
-        spans: list[tuple[float, float, str]] = []
-        for blk in page.get_text("dict").get("blocks", []):
-            for line in blk.get("lines", []):
-                for sp in line.get("spans", []):
-                    t = " ".join(str(sp.get("text") or "").split())
-                    if not t:
-                        continue
-                    bbox = sp.get("bbox", [0, 0, 0, 0])
-                    spans.append((float(bbox[1]), float(bbox[0]), t))
-
+    for spans in pages:
         # Find header row ("Titul Meno Priezvisko", "Strana", "Hlasoval(a)")
         header_y = 0.0
         name_min_x = 0.0
@@ -169,6 +209,8 @@ def parse_ksk_vote_pdf(
 
 class KskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Košického samosprávneho kraja (dz2fe.vucke.sk)."""
+
+    parser_version = 2
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=60.0, **kwargs)
@@ -256,7 +298,8 @@ class KskScraper(BaseScraper):
 
         if resp.status_code == 200 and resp.content[:2] == b"PK":
             with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
-                pdf_names = sorted(n for n in zf.namelist() if n.casefold().endswith(".pdf"))
+                # index.pdf is a summary of the session, not a vote
+                pdf_names = sorted(n for n in zf.namelist() if re.fullmatch(r"\d+\.pdf", n, re.I))
                 for idx, fname in enumerate(pdf_names, start=1):
                     vid = f"{self.jurisdiction.slug}-{stub.session_id}-{idx}"
                     try:

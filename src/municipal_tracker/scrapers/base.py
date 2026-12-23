@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from ..models import CouncilorMeta, Jurisdiction, RawSession
+from ..processing import name_token_key
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,9 @@ class SessionStub:
 
 class BaseScraper(ABC):
     """Abstract base scraper for a Slovak municipality or regional council (VÚC)."""
+
+    # Bump when parsing changes, so sessions cached by an older parser are fetched again.
+    parser_version = 1
 
     def __init__(
         self,
@@ -79,14 +83,7 @@ class BaseScraper(ABC):
         with self._build_client() as client:
             councilors = self.fetch_councilors(client)
             if councilors:
-                self._write_json(
-                    self.raw_dir / "councilors.json",
-                    {
-                        "jurisdiction_slug": self.jurisdiction.slug,
-                        "fetched_at_utc": datetime.now(UTC).isoformat(),
-                        "councilors": [c.as_dict() for c in councilors],
-                    },
-                )
+                self._save_councilors(councilors)
 
             stubs = self.discover_sessions(client)
             counts["discovered"] = len(stubs)
@@ -100,7 +97,8 @@ class BaseScraper(ABC):
                 if out_path.exists() and not force:
                     existing = json.loads(out_path.read_text(encoding="utf-8"))
                     # Re-fetch sessions that previously had 0 votes (may be published now)
-                    if existing.get("votes"):
+                    current = existing.get("parser_version", 1) == self.parser_version
+                    if existing.get("votes") and current:
                         counts["skipped_cached"] += 1
                         counts["votes"] += len(existing["votes"])
                         continue
@@ -115,7 +113,9 @@ class BaseScraper(ABC):
                     stub.session_date or "no-date",
                 )
                 session = self.fetch_session(client, stub)
-                self._write_json(out_path, session.as_dict())
+                self._write_json(
+                    out_path, {**session.as_dict(), "parser_version": self.parser_version}
+                )
                 counts["fetched"] += 1
                 counts["votes"] += len(session.votes)
 
@@ -128,6 +128,29 @@ class BaseScraper(ABC):
             },
         )
         return counts
+
+    def _save_councilors(self, councilors: list[CouncilorMeta]) -> None:
+        """Merge into councilors.json, keeping one entry per councilor and term.
+
+        Sources often publish only the current term, and incremental runs see only new sessions,
+        so entries collected earlier must survive.
+        """
+        path = self.raw_dir / "councilors.json"
+        previous = (
+            json.loads(path.read_text(encoding="utf-8"))["councilors"] if path.exists() else []
+        )
+        merged = {
+            (name_token_key(c["full_name"]), c["term_id"]): c
+            for c in [*previous, *(c.as_dict() for c in councilors)]
+        }
+        self._write_json(
+            path,
+            {
+                "jurisdiction_slug": self.jurisdiction.slug,
+                "fetched_at_utc": datetime.now(UTC).isoformat(),
+                "councilors": list(merged.values()),
+            },
+        )
 
     @staticmethod
     def _write_json(path: Path, payload: object) -> None:

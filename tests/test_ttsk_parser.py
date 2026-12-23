@@ -124,3 +124,10 @@ def test_parse_vote_records_and_councilors() -> None:
     assert len(cs) == 1
     assert cs[0].full_name == "Gergely Agócs"
     assert cs[0].group == "Okres Galanta"
+
+
+def test_vote_records_drop_personal_numbers_and_repeated_rows() -> None:
+    row = {"Name": "Agócs Gergely, Mgr., Osobné číslo:65", "za": True}
+    records, warnings = parse_vote_records({"children": [row, row]}, vote_id="ttsk-1-1")
+    assert warnings == []
+    assert [r.councilor_name for r in records] == ["Agócs Gergely, Mgr."]

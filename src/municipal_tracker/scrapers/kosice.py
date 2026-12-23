@@ -262,7 +262,6 @@ class KosiceScraper(BaseScraper):
             ]
 
         stubs: list[SessionStub] = []
-        seen_councilors: set[str] = set()
         self._councilors_cache.clear()
 
         for term_id, service_name in KOSICE_TERM_SERVICES:
@@ -275,11 +274,7 @@ class KosiceScraper(BaseScraper):
                 rows=rows,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
-            for c in cs:
-                key = c.full_name.casefold()
-                if key not in seen_councilors:
-                    seen_councilors.add(key)
-                    self._councilors_cache.append(c)
+            self._councilors_cache.extend(cs)
             for sid, (stub, raw_session) in built.items():
                 self._sessions_cache[sid] = raw_session
                 stubs.append(stub)

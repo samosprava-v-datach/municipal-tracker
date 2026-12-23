@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 
 from ..models import RawSession
 from .base import BaseScraper, SessionStub
-from .pdf_voting import backfill_absent_councilors, parse_slovak_voting_pdf
+from .pdf_voting import find_voting_pdf_urls, parse_slovak_voting_pdfs
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -23,10 +23,10 @@ _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
 
 
-def parse_zilina_session_links(html_text: str) -> tuple[str | None, str | None, str | None]:
-    """Extract (voting_pdf, minutes_pdf, resolutions_pdf) from a Žilina MsZ session page."""
+def parse_zilina_session_links(html_text: str) -> tuple[list[str], str | None, str | None]:
+    """Extract (voting_pdfs, minutes_pdf, resolutions_pdf) from a Žilina MsZ session page."""
     soup = BeautifulSoup(html_text, "lxml")
-    voting_pdf: str | None = None
+    voting_pdfs = find_voting_pdf_urls(soup, "https://zilina.sk/")
     minutes_pdf: str | None = None
     resolutions_pdf: str | None = None
 
@@ -34,18 +34,20 @@ def parse_zilina_session_links(html_text: str) -> tuple[str | None, str | None, 
         href = urljoin("https://zilina.sk/", str(a["href"]))
         txt = " ".join(a.get_text(" ", strip=True).split()).casefold()
         low_href = href.casefold()
-        if not voting_pdf and ("hlasovani" in low_href or "hlasovani" in txt):
-            voting_pdf = href
-        elif not minutes_pdf and ("zapisnic" in low_href or "zápisnic" in txt or "zapisnic" in txt):
+        if href in voting_pdfs:
+            continue
+        if not minutes_pdf and ("zapisnic" in low_href or "zápisnic" in txt or "zapisnic" in txt):
             minutes_pdf = href
         elif not resolutions_pdf and ("uzneseni" in low_href or "uzneseni" in txt):
             resolutions_pdf = href
 
-    return voting_pdf, minutes_pdf, resolutions_pdf
+    return voting_pdfs, minutes_pdf, resolutions_pdf
 
 
 class ZilinaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Žiline (WP REST API + voting PDFs)."""
+
+    parser_version = 3
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []
@@ -104,20 +106,21 @@ class ZilinaScraper(BaseScraper):
     def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
         resp = client.get(stub.source_url)
         resp.raise_for_status()
-        voting_pdf, minutes_pdf, resolutions_pdf = parse_zilina_session_links(resp.text)
+        voting_pdfs, minutes_pdf, resolutions_pdf = parse_zilina_session_links(resp.text)
 
         votes = []
         warnings: list[str] = []
-        if voting_pdf:
-            pdf_resp = client.get(voting_pdf)
-            pdf_resp.raise_for_status()
-            votes, warnings = parse_slovak_voting_pdf(
-                pdf_resp.content,
+        if voting_pdfs:
+            documents: list[tuple[str, bytes]] = []
+            for url in voting_pdfs:
+                pdf_resp = client.get(url)
+                pdf_resp.raise_for_status()
+                documents.append((url, pdf_resp.content))
+            votes, warnings = parse_slovak_voting_pdfs(
+                documents,
                 session_id=stub.session_id,
-                voting_pdf_url=voting_pdf,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
-            votes = backfill_absent_councilors(votes)
 
         m_num = _SESSION_NUM_RE.match(stub.title)
         return RawSession(
@@ -134,4 +137,5 @@ class ZilinaScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=True,
         )

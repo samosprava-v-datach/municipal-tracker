@@ -6,12 +6,11 @@ from datetime import UTC, datetime
 from urllib.parse import urljoin
 
 import httpx
-import pymupdf
 from bs4 import BeautifulSoup
 
-from ..models import CouncilorVote, RawSession, RawVote, VoteStatus
+from ..models import RawSession, RawVote
 from .base import BaseScraper, SessionStub
-from .pdf_voting import backfill_absent_councilors, is_valid_person_name
+from .pdf_voting import parse_slovak_voting_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -24,38 +23,6 @@ TSK_LIST_URL = (
 _DATE_DMY_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 _DATE_DASH_RE = re.compile(r"(\d{2})-(\d{2})-(\d{4})")
 _PAGE_ID_RE = re.compile(r"page_id=(\d+)")
-_VOTE_NUM_RE = re.compile(r"^Číslo hlasovania:\s*(\d+)", re.I)
-_BOD_RE = re.compile(r"^Číslo bodu:\s*(.+)", re.I)
-
-_SECTION_HEADERS: dict[str, tuple[VoteStatus, str]] = {
-    "za:": ("ZA", "Za"),
-    "proti:": ("PROTI", "Proti"),
-    "zdržali sa:": ("ZDRZAL_SA", "Zdržali sa"),
-    "zdrzali sa:": ("ZDRZAL_SA", "Zdržali sa"),
-    "nehlasovali:": ("NEHLASOVAL", "Nehlasovali"),
-    "neprítomní:": ("NEPRITOMNY", "Neprítomní"),
-    "nepritomni:": ("NEPRITOMNY", "Neprítomní"),
-}
-
-_SUMMARY_PREFIXES = (
-    "za:",
-    "proti:",
-    "zdržali sa:",
-    "zdrzali sa:",
-    "nehlasovali:",
-    "neprítomní:",
-    "nepritomni:",
-    "prítomní:",
-    "pritomni:",
-)
-
-_FOOTER_PATTERNS = (
-    "h.e.r.",
-    "a.s.partner",
-    "strana ",
-    "pozn.",
-    "hlasovanie poslancov",
-)
 
 
 def parse_tsk_date(text: str) -> str | None:
@@ -80,163 +47,10 @@ def infer_tsk_term(session_date: str | None) -> str:
     return "2017-2022"
 
 
-def parse_tsk_voting_pdf(
-    pdf_bytes: bytes,
-    *,
-    session_id: str,
-    voting_pdf_url: str,
-    jurisdiction_slug: str = "tsk",
-) -> tuple[list[RawVote], list[str]]:
-    """Parse continuous multi-page TSK voting PDFs where votes flow across page breaks."""
-    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-
-    # Collect visual items (page_idx, y, x0, x1, text) in reading order
-    items: list[tuple[int, float, float, float, str]] = []
-    for page_idx, page in enumerate(doc, start=1):
-        for blk in page.get_text("dict").get("blocks", []):
-            for line in blk.get("lines", []):
-                # Split spans on large horizontal gaps (>14pt) so 2 columns never merge
-                line_spans = [
-                    sp for sp in line.get("spans", []) if str(sp.get("text") or "").strip()
-                ]
-                if not line_spans:
-                    continue
-                groups: list[list[dict[str, object]]] = [[line_spans[0]]]
-                for sp in line_spans[1:]:
-                    prev_x1 = float(groups[-1][-1]["bbox"][2])
-                    cur_x0 = float(sp["bbox"][0])
-                    if cur_x0 - prev_x1 > 14.0:
-                        groups.append([sp])
-                    else:
-                        groups[-1].append(sp)
-                for grp in groups:
-                    txt = " ".join(str(sp["text"]).strip() for sp in grp)
-                    txt = " ".join(txt.replace("\xa0", " ").split())
-                    if not txt:
-                        continue
-                    x0 = min(float(sp["bbox"][0]) for sp in grp)
-                    x1 = max(float(sp["bbox"][2]) for sp in grp)
-                    y0 = min(float(sp["bbox"][1]) for sp in grp)
-                    items.append((page_idx, y0, x0, x1, txt))
-
-    items.sort(key=lambda it: (it[0], round(it[1] / 6.0), it[2]))
-
-    votes_acc: list[dict[str, object]] = []
-    cur: dict[str, object] | None = None
-    in_header = False
-    in_summary = False
-    current_status: VoteStatus | None = None
-    current_raw = ""
-
-    for page_idx, y0, x0, _x1, txt in items:
-        low = txt.casefold()
-        if any(pat in low for pat in _FOOTER_PATTERNS):
-            continue
-
-        m_vnum = _VOTE_NUM_RE.match(txt)
-        if m_vnum:
-            cur = {
-                "vote_number": int(m_vnum.group(1)),
-                "page": page_idx,
-                "agenda_item": None,
-                "title_parts": [],
-                "result": None,
-                "records": [],
-                "seen": set(),
-            }
-            votes_acc.append(cur)
-            in_header = True
-            in_summary = False
-            current_status = None
-            continue
-
-        if cur is None:
-            continue
-
-        if low.startswith("poslanci zastupiteľstva") or low.startswith("poslanci mestského"):
-            in_header = False
-            in_summary = True
-            current_status = None
-            continue
-
-        if in_header:
-            m_bod = _BOD_RE.match(txt)
-            if m_bod:
-                bod = m_bod.group(1).strip()
-                cur["agenda_item"] = f"Bod {bod}" if bod and bod[0].isdigit() else (bod or None)
-            else:
-                cur["title_parts"].append(txt)
-            continue
-
-        if "návrh bol schválený" in low:
-            cur["result"] = "PRIJATE"
-            continue
-        if "návrh nebol schválený" in low:
-            cur["result"] = "NEPRIJATE"
-            continue
-
-        # Summary block has lines like "Za: 36", "Proti: 0", "Prítomní: 37"
-        if in_summary:
-            if low.startswith(_SUMMARY_PREFIXES) and any(ch.isdigit() for ch in txt):
-                if low.startswith(("prítomní:", "pritomni:")):
-                    in_summary = False
-                continue
-            if low in _SECTION_HEADERS:
-                in_summary = False
-                current_status, current_raw = _SECTION_HEADERS[low]
-                continue
-
-        if low in _SECTION_HEADERS:
-            current_status, current_raw = _SECTION_HEADERS[low]
-            continue
-
-        if current_status is not None:
-            # Strip trailing comma + post-nominal degrees (e.g. "MUDr. Zuzana Baková,")
-            clean = txt.split(",", 1)[0].strip(" ,;:")
-            if is_valid_person_name(clean):
-                ckey = clean.casefold()
-                if ckey not in cur["seen"]:
-                    cur["seen"].add(ckey)
-                    cur["records"].append(
-                        CouncilorVote(
-                            councilor_name=clean,
-                            status=current_status,
-                            raw_status=current_raw,
-                        )
-                    )
-
-    votes: list[RawVote] = []
-    warnings: list[str] = []
-    for idx, acc in enumerate(votes_acc, start=1):
-        vnum = int(acc["vote_number"])
-        vid = f"{jurisdiction_slug}-{session_id}-{vnum}-{idx}"
-        records: list[CouncilorVote] = acc["records"]  # type: ignore[assignment]
-        if not records:
-            warnings.append(f"Vote {vid} had 0 parsed records")
-            continue
-        tparts: list[str] = acc["title_parts"]  # type: ignore[assignment]
-        vtitle = " ".join(tparts).strip(" -") or f"Hlasovanie č. {vnum}"
-        votes.append(
-            RawVote(
-                vote_id=vid,
-                vote_number=vnum,
-                title=vtitle,
-                result=acc["result"] if isinstance(acc["result"], str) else None,
-                source_url=f"{voting_pdf_url}#page={acc['page']}",
-                agenda_item=(
-                    acc["agenda_item"] if isinstance(acc["agenda_item"], str) else None
-                ),
-                material_url=None,
-                records=records,
-            )
-        )
-
-    votes = backfill_absent_councilors(votes)
-    return votes, warnings
-
-
 class TskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Trenčianskeho samosprávneho kraja (tsk.sk)."""
+
+    parser_version = 3
 
     def __init__(self, *args, max_pages: int = 8, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)
@@ -325,7 +139,7 @@ class TskScraper(BaseScraper):
         if voting_pdf_url:
             pdf_resp = client.get(voting_pdf_url)
             pdf_resp.raise_for_status()
-            votes, warnings = parse_tsk_voting_pdf(
+            votes, warnings = parse_slovak_voting_pdf(
                 pdf_resp.content,
                 session_id=stub.session_id,
                 voting_pdf_url=voting_pdf_url,
@@ -351,4 +165,5 @@ class TskScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=True,
         )
