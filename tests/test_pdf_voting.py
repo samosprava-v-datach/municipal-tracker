@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pymupdf
+import pytest
 
 from municipal_tracker.scrapers.bbsk import parse_bbsk_vote_pdf
 from municipal_tracker.scrapers.nitra import parse_printed_dates
@@ -179,6 +180,38 @@ def test_bbsk_footer_totals_are_not_a_councilor() -> None:
     )
     vote, warnings = parse_bbsk_vote_pdf(pdf, vote_id="v", vote_number=1, source_url="u")
     assert warnings == []
+    assert ballots(vote) == {"Ferenc Auxt": "ZA"}
+
+
+@pytest.mark.parametrize("stored_order", [(0, 1, 2, 3), (2, 1, 0, 3)])
+def test_bbsk_title_is_read_from_the_visible_header(stored_order: tuple[int, ...]) -> None:
+    title = [
+        (185, 41, "VÝSLEDOK HLASOVANIA č. 42 - BOD č.16 - Správa za obdobie I.", False),
+        (185, 52, "polroka 2023", False),
+    ]
+    note = [(46, 68, "Poznámka: Návrh poslanca", False), (46, 78, "Jozefa Nováka", False)]
+    session = [
+        (44, 92, "Zasadnutie 202304 - 6. zasadnutie Zastupiteľstva BBSK", False),
+        (459, 92, "Dňa: 01.07.2023 09:07:30", False),
+    ]
+    table = [
+        (42, 105, "Riadok", False),
+        (114, 105, "Poslanec", False),
+        (495, 105, "Hlasoval(a)", False),
+        (54, 120, "1", False),
+        (112, 120, "Ferenc Auxt", False),
+        (306, 120, "2", False),
+        (495, 120, "ZA", False),
+        (406, 809, "H.E.R. Systém © A.S.Partner, s.r.o., Košice", False),
+    ]
+    blocks = [title, note, session, table]
+    pdf = make_pdf([run for i in stored_order for run in blocks[i]])
+
+    vote, warnings = parse_bbsk_vote_pdf(pdf, vote_id="v", vote_number=1, source_url="u")
+
+    assert warnings == []
+    assert vote.title == "Správa za obdobie I. polroka 2023 — Návrh poslanca Jozefa Nováka"
+    assert (vote.vote_number, vote.agenda_item) == (42, "Bod 16")
     assert ballots(vote) == {"Ferenc Auxt": "ZA"}
 
 

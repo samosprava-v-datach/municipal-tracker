@@ -40,11 +40,12 @@ _DATE_SK_RE = re.compile(
     re.I,
 )
 _DATE_DMY_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
+# The header above the table, top to bottom: title, optional note, session. Title and note may wrap.
 _VOTE_HEAD_RE = re.compile(
-    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*Bod\s*č\.\s*([^\-\n]+?)\s*-\s*(.+)",
+    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*Bod\s*č\.\s*([^-]+?)\s*-\s*(.+?)"
+    r"(?:\s*Poznámka:\s*(.*?))?\s*Zasadnutie \d+ - ",
     re.I,
 )
-_VOTE_NOTE_RE = re.compile(r"Poznámka:\s*(.+?)(?:\nZasadnutie|\nDňa:|$)", re.S | re.I)
 
 _VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "za": ("ZA", "Za"),
@@ -125,8 +126,15 @@ def parse_bbsk_vote_pdf(
     if len(doc) == 0:
         return None, [f"Vote {vote_id}: empty PDF"]
 
-    full_text = "\n".join(page.get_text("text") for page in doc)
-    m_head = _VOTE_HEAD_RE.search(full_text)
+    # Older files store the note before the title, so order the lines by their position on the page.
+    # get_text("text", sort=True) would drop the lines of slightly tilted pages.
+    lines = [
+        (line["bbox"][1], line["bbox"][0], "".join(sp["text"] for sp in line["spans"]))
+        for block in doc[0].get_text("dict")["blocks"]
+        for line in block.get("lines", [])
+    ]
+    header = " ".join(" ".join(text for _y, _x, text in sorted(lines)).split())
+    m_head = _VOTE_HEAD_RE.search(header)
     if m_head:
         try:
             vote_number = int(m_head.group(1))
@@ -134,16 +142,13 @@ def parse_bbsk_vote_pdf(
             pass
         bod = " ".join(m_head.group(2).split()).rstrip(".")
         agenda_item = f"Bod {bod}" if bod else None
-        title = " ".join(m_head.group(3).split())
+        title = m_head.group(3)
+        note = m_head.group(4)
+        if note and note.casefold() not in title.casefold():
+            title = f"{title} — {note}"
     else:
         agenda_item = None
         title = f"Hlasovanie č. {vote_number}"
-
-    m_note = _VOTE_NOTE_RE.search(full_text)
-    if m_note:
-        note = " ".join(m_note.group(1).split())
-        if note and note.casefold() not in title.casefold():
-            title = f"{title} — {note}"
 
     records: list[CouncilorVote] = []
     seen_names: set[str] = set()
@@ -224,7 +229,7 @@ def parse_bbsk_vote_pdf(
 class BbskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Banskobystrického samosprávneho kraja (bbsk.sk)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)
