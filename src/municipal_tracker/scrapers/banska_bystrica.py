@@ -10,7 +10,7 @@ from bs4 import BeautifulSoup
 
 from ..models import RawSession
 from .base import BaseScraper, SessionStub
-from .pdf_voting import backfill_absent_councilors, parse_slovak_voting_pdf
+from .pdf_voting import parse_slovak_voting_pdf
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -99,6 +99,8 @@ def parse_bb_egov_table(
 class BanskaBystricaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Banskej Bystrici (CG eGOV + voting PDFs)."""
 
+    parser_version = 2
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._meta: dict[str, dict[str, str | None]] = {}
@@ -128,7 +130,6 @@ class BanskaBystricaScraper(BaseScraper):
                 voting_pdf_url=voting_pdf_url,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
-            votes = backfill_absent_councilors(votes)
 
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,
@@ -144,4 +145,5 @@ class BanskaBystricaScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=True,
         )

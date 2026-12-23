@@ -6,11 +6,12 @@ from datetime import UTC, datetime
 from urllib.parse import urljoin, urlparse
 
 import httpx
+import pymupdf
 from bs4 import BeautifulSoup
 
 from ..models import RawSession
 from .base import BaseScraper, SessionStub
-from .pdf_voting import backfill_absent_councilors, parse_slovak_voting_pdf
+from .pdf_voting import parse_slovak_voting_pdf
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -91,8 +92,19 @@ def parse_nitra_session_links(html_text: str) -> tuple[str | None, str | None, s
     return voting_pdf, minutes_pdf, resolutions_pdf
 
 
+def parse_printed_dates(pdf_bytes: bytes) -> list[str]:
+    """Return the session dates printed in the heading of a voting PDF."""
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        heading = doc[0].get_text("text").split("Číslo hlasovania", 1)[0]
+    return [
+        f"{int(y):04d}-{int(mo):02d}-{int(d):02d}" for d, mo, y in _DATE_DOT_RE.findall(heading)
+    ]
+
+
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
+
+    parser_version = 2
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs_by_id: dict[str, SessionStub] = {}
@@ -119,6 +131,7 @@ class NitraScraper(BaseScraper):
 
         votes = []
         warnings: list[str] = []
+        session_date = stub.session_date
         if voting_pdf:
             pdf_resp = client.get(voting_pdf)
             pdf_resp.raise_for_status()
@@ -128,15 +141,19 @@ class NitraScraper(BaseScraper):
                 voting_pdf_url=voting_pdf,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
-            votes = backfill_absent_councilors(votes)
+            # The city mistypes years in page titles (19.11.2026 published as 19.11.2022).
+            printed = parse_printed_dates(pdf_resp.content)
+            if printed and session_date not in printed:
+                warnings.append(f"Page states {session_date}, voting PDF states {printed[0]}")
+                session_date = printed[0]
 
         m_num = _SESSION_NUM_RE.match(stub.title)
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,
             session_id=stub.session_id,
-            term_id=infer_municipal_term(stub.session_date),
+            term_id=infer_municipal_term(session_date),
             session_number=m_num.group(1) if m_num else None,
-            session_date=stub.session_date,
+            session_date=session_date,
             title=stub.title,
             source_url=stub.source_url,
             minutes_url=minutes_pdf,
@@ -145,4 +162,5 @@ class NitraScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=True,
         )

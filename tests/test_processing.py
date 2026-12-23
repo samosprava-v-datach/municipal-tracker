@@ -131,3 +131,89 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
     trnava_idx = next(j for j in index["jurisdictions"] if j["slug"] == "trnava")
     assert trnava_idx["summary"]["median_participation"] == 0.5
     assert trnava_idx["summary"]["compare_term_id"] == "2022-2026"
+
+
+def write_session(raw_dir: Path, number: int, term: str, voters: dict[str, str], **extra) -> None:
+    session = {
+        "session_id": str(number),
+        "term_id": term,
+        "session_date": f"2025-{number:02d}-01",
+        "votes": [
+            {
+                "vote_id": f"v{number}",
+                "vote_number": 1,
+                "records": [{"councilor_name": n, "status": st} for n, st in voters.items()],
+            }
+        ],
+        **extra,
+    }
+    path = raw_dir / "sessions" / f"{number}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(session), encoding="utf-8")
+
+
+def read_attendance(proc_root: Path, slug: str) -> dict[tuple[str, str], dict]:
+    path = proc_root / slug / "councilor_attendance.jsonl"
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    return {(r["term_id"], r["councilor_name"]): r for r in rows}
+
+
+def test_missing_a_whole_session_counts_as_absence_only_during_membership(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "nitra"
+    lists = [
+        ["Jana Nová", "Peter Starý"],
+        ["Peter Starý"],
+        ["Jana Nová", "Eva Mladá"],
+    ]
+    for number, names in enumerate(lists, start=1):
+        voters = dict.fromkeys(names, "ZA")
+        write_session(raw_dir, number, "2022-2026", voters, absences_inferred=True)
+
+    process_jurisdiction("nitra", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "nitra")
+    totals = {name: (r["total_votes"], r["votes_absent"]) for (_, name), r in rows.items()}
+    # Nová skipped session 2; Starý left after it and Mladá joined later
+    assert totals == {"Jana Nová": (3, 1), "Peter Starý": (2, 0), "Eva Mladá": (1, 0)}
+
+
+def test_complete_rosters_are_not_extended(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "bsk"
+    for number, names in enumerate([["Jana Nová"], ["Peter Starý"], ["Jana Nová"]], start=1):
+        write_session(raw_dir, number, "2022-2026", dict.fromkeys(names, "ZA"))
+
+    process_jurisdiction("bsk", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "bsk")
+    assert rows["2022-2026", "Jana Nová"]["total_votes"] == 2
+
+
+def test_group_comes_from_the_term_of_the_vote(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "kosice"
+    write_session(raw_dir, 1, "2022-2026", {"Jana Nová": "ZA"})
+    write_session(raw_dir, 2, "2026-2030", {"Jana Nová": "ZA"})
+    (raw_dir / "councilors.json").write_text(
+        json.dumps(
+            {
+                "councilors": [
+                    {"full_name": "Jana Nová", "group": "Klub B", "term_id": "2026-2030"},
+                    {"full_name": "Jana Nová", "group": "Klub A", "term_id": "2022-2026"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    process_jurisdiction("kosice", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "kosice")
+    assert rows["2022-2026", "Jana Nová"]["group"] == "Klub A"
+    assert rows["2026-2030", "Jana Nová"]["group"] == "Klub B"
+
+
+def test_rebuild_removes_profiles_of_people_no_longer_in_the_data(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "bsk"
+    site = tmp_path / "site"
+    profiles = site / "bsk" / "terms" / "2022-2026" / "councilors"
+    for names in (["Jana Nová", "MESTO PREŠOV"], ["Jana Nová"]):
+        write_session(raw_dir, 1, "2022-2026", dict.fromkeys(names, "ZA"))
+        process_jurisdiction("bsk", tmp_path / "raw", tmp_path / "processed")
+        build_site_data(tmp_path / "processed", site)
+    assert [p.name for p in profiles.iterdir()] == ["jana-nova.json"]
+    assert (site / "bsk" / "terms" / "2022-2026" / "votes.json").exists()

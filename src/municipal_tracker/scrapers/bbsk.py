@@ -176,7 +176,8 @@ def parse_bbsk_vote_pdf(
         for _y, row_items in rows_by_y:
             row_items.sort(key=lambda item: item[0])
             texts = [t for _x, t in row_items]
-            if len(texts) < 3:
+            # The footer row "Neprítomných: 17 | Proti: 0 | ..." is not a councilor
+            if len(texts) < 3 or texts[0].endswith(":"):
                 continue
             # Handle both left-to-right and right-to-left column orderings
             status, raw_label = normalize_bbsk_vote(texts[0])
@@ -223,6 +224,8 @@ def parse_bbsk_vote_pdf(
 class BbskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Banskobystrického samosprávneho kraja (bbsk.sk)."""
 
+    parser_version = 2
+
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)
         self.max_vote_workers = max_vote_workers
@@ -235,7 +238,7 @@ class BbskScraper(BaseScraper):
                 resp = client.get(url)
                 resp.raise_for_status()
                 return resp
-            except (httpx.ReadTimeout, httpx.ConnectTimeout) as exc:
+            except httpx.TransportError as exc:
                 last_exc = exc
         assert last_exc is not None
         raise last_exc

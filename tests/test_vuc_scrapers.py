@@ -7,7 +7,11 @@ from municipal_tracker.scrapers.bbsk import (
     parse_bbsk_date,
     parse_bbsk_sessions_js,
 )
-from municipal_tracker.scrapers.ksk import normalize_ksk_vote, parse_ksk_date
+from municipal_tracker.scrapers.ksk import (
+    decode_arial_glyphs,
+    normalize_ksk_vote,
+    parse_ksk_date,
+)
 from municipal_tracker.scrapers.nsk import _clean_nsk_councilor_entry, parse_nsk_date
 from municipal_tracker.scrapers.psk import (
     infer_psk_term,
@@ -146,6 +150,10 @@ def test_bbsk_js_and_date_parsers() -> None:
 def test_ksk_nsk_tsk_helpers() -> None:
     assert normalize_ksk_vote("Zdržal sa")[0] == "ZDRZAL_SA"
     assert parse_ksk_date("1. 12. 2026") == "2026-12-01"
+    # Glyph indices as extracted from the 29. 4. 2024 session report
+    assert decode_arial_glyphs("$GDPþtNRYi") == "Adamčíková"
+    assert decode_arial_glyphs("/HV\u0116iN") == "Lesňák"
+    assert decode_arial_glyphs("ýLåPiU\x03") == "Čižmár "
 
     assert parse_nsk_date("dňa 27. augusta 2026") == "2026-08-27"
     name, club = _clean_nsk_councilor_entry("Agócs Kőrösi Ildikó, Mgr. (SZÖVETSÉG - ALIANCIA)")

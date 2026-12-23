@@ -238,10 +238,12 @@ def parse_nsk_voting_pdf(
 class NskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Nitrianskeho samosprávneho kraja (unsk.sk)."""
 
+    parser_version = 2
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)
         self._session_meta: dict[str, dict[str, str]] = {}
-        self._discovered_clubs: dict[str, tuple[str, str]] = {}
+        self._discovered_clubs: dict[tuple[str, str], str] = {}
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []
@@ -320,7 +322,7 @@ class NskScraper(BaseScraper):
                 if not sdate and pdf_date:
                     sdate = pdf_date
                 for cname, club in clubs.items():
-                    self._discovered_clubs.setdefault(cname, (club, term_id))
+                    self._discovered_clubs.setdefault((cname, term_id), club)
             else:
                 warnings.append(f"Attachment {pdf_url} is not a PDF")
         else:
@@ -340,6 +342,7 @@ class NskScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=True,
         )
 
     def collect(
@@ -359,15 +362,8 @@ class NskScraper(BaseScraper):
                     email=None,
                     term_id=term_id,
                     source_url=f"{NSK_HOST}/zobraz/sekciu/poslanci-kraja-2026-2030",
-                ).as_dict()
-                for name, (club, term_id) in sorted(self._discovered_clubs.items())
+                )
+                for (name, term_id), club in sorted(self._discovered_clubs.items())
             ]
-            self._write_json(
-                self.raw_dir / "councilors.json",
-                {
-                    "jurisdiction_slug": self.jurisdiction.slug,
-                    "fetched_at_utc": datetime.now(UTC).isoformat(),
-                    "councilors": councilors,
-                },
-            )
+            self._save_councilors(councilors)
         return counts

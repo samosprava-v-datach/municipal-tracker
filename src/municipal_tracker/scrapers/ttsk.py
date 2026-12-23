@@ -20,6 +20,7 @@ ORG_HASH = "vuctrnava"
 COUNCILORS_MENU_ID = 100
 
 _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
+_PERSONAL_NUMBER_RE = re.compile(r",?\s*Osobné číslo:\s*\d+", re.I)
 
 
 def parse_iso_date(value: str | None) -> str | None:
@@ -125,12 +126,14 @@ def parse_vote_records(
     """Parse GetDZHlas JSON into unified CouncilorVote records + warnings."""
     records: list[CouncilorVote] = []
     warnings: list[str] = []
+    seen: set[str] = set()
     for row in vote_payload.get("children") or []:
         if not isinstance(row, dict):
             continue
-        name = " ".join(str(row.get("Name") or "").split())
-        if not name:
+        name = " ".join(_PERSONAL_NUMBER_RE.sub("", str(row.get("Name") or "")).split())
+        if not name or name in seen:  # the API returns some votes twice
             continue
+        seen.add(name)
         status, raw_label = normalize_ttsk_vote_status(row)
         if status is None:
             warnings.append(f"Vote {vote_id}: unrecognized status flags for '{name}'")
@@ -173,6 +176,8 @@ def parse_councilors_payload(
 class TtskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Trnavského samosprávneho kraja (osam.trnava-vuc.sk)."""
 
+    parser_version = 2
+
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.max_vote_workers = max_vote_workers
@@ -197,7 +202,7 @@ class TtskScraper(BaseScraper):
 
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
         terms = self._fetch_terms(client)
-        seen_names: set[str] = set()
+        seen_names: set[tuple[str, str]] = set()
         all_councilors: list[CouncilorMeta] = []
 
         for term in terms:
@@ -206,7 +211,7 @@ class TtskScraper(BaseScraper):
                 f"GetOSamWebPerson/{ORG_HASH}/{term['id']}/{COUNCILORS_MENU_ID}",
             )
             for c in parse_councilors_payload(payload, term_name=term["nazov"]):
-                key = c.full_name.casefold()
+                key = (c.full_name.casefold(), term["nazov"])
                 if key in seen_names:
                     continue
                 seen_names.add(key)

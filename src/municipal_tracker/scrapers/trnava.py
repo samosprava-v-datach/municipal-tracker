@@ -292,7 +292,7 @@ def parse_session_page(
     )
 
 
-def parse_councilors_page(html_text: str) -> list[CouncilorMeta]:
+def parse_councilors_page(html_text: str, *, term_id: str) -> list[CouncilorMeta]:
     """Parse current Trnava councilors and their electoral districts (volebné obvody)."""
     soup = BeautifulSoup(html_text, "lxml")
     content = soup.select_one("#skiplink-content") or soup
@@ -337,7 +337,7 @@ def parse_councilors_page(html_text: str) -> list[CouncilorMeta]:
                         full_name=name,
                         group=current_district,
                         email=email,
-                        term_id="2022-2026",
+                        term_id=term_id,
                         source_url=COUNCILORS_URL,
                     )
                 )
@@ -386,4 +386,5 @@ class TrnavaScraper(BaseScraper):
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
         resp = client.get(COUNCILORS_URL)
         resp.raise_for_status()
-        return parse_councilors_page(resp.text)
+        today = datetime.now(UTC).date().isoformat()
+        return parse_councilors_page(resp.text, term_id=infer_municipal_term(today))

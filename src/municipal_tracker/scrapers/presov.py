@@ -10,7 +10,7 @@ import httpx
 
 from ..models import RawSession, RawVote
 from .base import BaseScraper, SessionStub
-from .pdf_voting import backfill_absent_councilors, parse_slovak_voting_pdf
+from .pdf_voting import parse_slovak_voting_pdf
 from .ttsk import parse_iso_date, parse_session_detail_tree, parse_vote_records
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,8 @@ _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
 
 class PresovScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Prešove (digitalnemesto.sk DmApi)."""
+
+    parser_version = 2
 
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -181,7 +183,6 @@ class PresovScraper(BaseScraper):
                 voting_pdf_url=voting_pdf_url,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
-            votes = backfill_absent_councilors(votes)
 
         m_num = _SESSION_NUM_RE.match(stub.title)
         return RawSession(
@@ -198,4 +199,5 @@ class PresovScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=not vote_specs,
         )

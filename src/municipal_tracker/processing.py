@@ -12,8 +12,10 @@ from .registry import get_jurisdiction
 
 SCHEMA_VERSION = 1
 
-_TITLES_RE = re.compile(
-    r"\b(?:mgr|ing|phd|mudr|judr|rndr|phdr|paeddr|pddr|bc|doc|prof|dr|csc|mba|mph|ll|m|arch|art)\b\.?",
+TITLES_RE = re.compile(
+    r"(?-i:\b(?:[A-Z]\.\s?){2,}(?:[A-Z]\b\.?)?)"  # B.S.B.A., LL.M. is covered below
+    r"|\b(?:mgr|mrg|mmag|mag|ing|phd|mudr|mddr|mvdr|judr|rndr|phdr|paeddr|paedr|pddr|thdr|rsdr"
+    r"|bc|doc|dac|prof|dr|csc|mba|dba|mpa|mph|mha|msc|mphil|mjur|ll|m|arch|art|dis|(?-i:MA|et))\b\.?",
     re.I,
 )
 _NO_GROUP = "(nezaradený)"
@@ -32,30 +34,72 @@ def slugify(value: str) -> str:
 
 def name_token_key(name: str) -> str:
     """Canonical order-independent key for matching 'Surname Firstname' and 'Firstname Surname'."""
-    cleaned = _TITLES_RE.sub(" ", name)
+    cleaned = TITLES_RE.sub(" ", name)
     cleaned = strip_diacritics(cleaned).casefold()
     tokens = sorted(re.findall(r"[a-z]+", cleaned))
     return "-".join(tokens) if tokens else slugify(name)
 
 
-def _load_councilor_lookup(raw_dir: Path) -> dict[str, dict[str, str | None]]:
+def _load_councilor_lookup(raw_dir: Path) -> dict[tuple[str, str | None], dict[str, str | None]]:
+    """Index councilors.json by (name key, term); the None term holds the most recent entry."""
     path = raw_dir / "councilors.json"
     if not path.exists():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))
-    lookup: dict[str, dict[str, str | None]] = {}
-    for c in data.get("councilors", []):
+    lookup: dict[tuple[str, str | None], dict[str, str | None]] = {}
+    for c in sorted(data.get("councilors", []), key=lambda c: c.get("term_id") or ""):
         full_name = str(c.get("full_name") or "").strip()
         if not full_name:
             continue
-        key = name_token_key(full_name)
-        lookup[key] = {
+        entry = {
             "full_name": full_name,
             "group": c.get("group"),
             "email": c.get("email"),
             "source_url": c.get("source_url"),
         }
+        key = name_token_key(full_name)
+        lookup[key, c.get("term_id")] = entry
+        lookup[key, None] = entry
     return lookup
+
+
+def _add_whole_session_absences(sessions: list[dict]) -> None:
+    """Record councilors who missed an entire session, for sources that list only those present.
+
+    Within a term, a councilor counts as a member from the first to the last session they appear
+    in, so people who joined or left mid-term are not reported absent outside their mandate.
+    """
+    by_term: dict[object, list[dict]] = {}
+    for s in sessions:
+        if s.get("absences_inferred") and s.get("votes"):
+            by_term.setdefault(s.get("term_id"), []).append(s)
+
+    for term_sessions in by_term.values():
+        term_sessions.sort(key=lambda s: (s.get("session_date") or "", str(s["session_id"])))
+        rosters = [
+            {
+                name_token_key(r["councilor_name"]): r["councilor_name"]
+                for v in s["votes"]
+                for r in v["records"]
+            }
+            for s in term_sessions
+        ]
+        names: dict[str, str] = {}
+        first: dict[str, int] = {}
+        last: dict[str, int] = {}
+        for i, roster in enumerate(rosters):
+            for key, name in roster.items():
+                names[key] = name
+                first.setdefault(key, i)
+                last[key] = i
+        for i, (s, roster) in enumerate(zip(term_sessions, rosters)):
+            absent = [
+                {"councilor_name": name, "status": "NEPRITOMNY", "raw_status": "Neprítomný"}
+                for key, name in sorted(names.items())
+                if key not in roster and first[key] < i < last[key]
+            ]
+            for v in s["votes"]:
+                v["records"].extend(absent)
 
 
 def _write_jsonl(path: Path, df: pl.DataFrame) -> None:
@@ -79,8 +123,10 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
     councilor_vote_rows: list[dict[str, object]] = []
     warnings_count = 0
 
-    for sf in session_files:
-        sdata = json.loads(sf.read_text(encoding="utf-8"))
+    sessions = [json.loads(sf.read_text(encoding="utf-8")) for sf in session_files]
+    _add_whole_session_absences(sessions)
+
+    for sdata in sessions:
         votes = sdata.get("votes") or []
         warnings_count += len(sdata.get("warnings") or [])
 
@@ -155,7 +201,7 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
                 if not raw_name:
                     continue
                 ckey = name_token_key(raw_name)
-                meta = councilor_lookup.get(ckey)
+                meta = councilor_lookup.get((ckey, term_id)) or councilor_lookup.get((ckey, None))
                 display_name = (
                     str(meta["full_name"]) if meta and meta.get("full_name") else raw_name
                 )

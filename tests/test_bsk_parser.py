@@ -61,7 +61,7 @@ def test_build_bsk_sessions_and_councilors() -> None:
                 "meeting_identifier": meeting_url,
                 "agenda_item_identifier": agenda_url,
                 "title": "Návrh rozpočtu BSK",
-                "result": "approved",
+                "result": "accepted",
             }
         ],
         ballots=[

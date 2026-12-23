@@ -26,6 +26,7 @@ _VOTE_VALUE_MAP: dict[str, tuple[VoteStatus, str]] = {
 }
 
 _RESULT_MAP: dict[str, str] = {
+    "accepted": "PRIJATE",
     "approved": "PRIJATE",
     "passed": "PRIJATE",
     "rejected": "NEPRIJATE",
@@ -217,6 +218,8 @@ def build_bsk_sessions_for_period(
 class BskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Bratislavského samosprávneho kraja (CC BY 4.0 Open Data)."""
 
+    parser_version = 2
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._sessions_cache: dict[str, RawSession] = {}
@@ -237,12 +240,12 @@ class BskScraper(BaseScraper):
 
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
         periods = self._fetch_periods(client)
-        seen: set[str] = set()
+        seen: set[tuple[str, str]] = set()
         councilors: list[CouncilorMeta] = []
         for period in periods:
             rows = self._fetch_export(client, period, "poslanci")
             for c in parse_bsk_councilors(rows, period=period):
-                key = c.full_name.casefold()
+                key = (c.full_name.casefold(), period)
                 if key in seen:
                     continue
                 seen.add(key)

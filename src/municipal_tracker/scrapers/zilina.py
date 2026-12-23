@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 
 from ..models import RawSession
 from .base import BaseScraper, SessionStub
-from .pdf_voting import backfill_absent_councilors, parse_slovak_voting_pdf
+from .pdf_voting import parse_slovak_voting_pdf
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,8 @@ def parse_zilina_session_links(html_text: str) -> tuple[str | None, str | None, 
 
 class ZilinaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Žiline (WP REST API + voting PDFs)."""
+
+    parser_version = 2
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []
@@ -117,7 +119,6 @@ class ZilinaScraper(BaseScraper):
                 voting_pdf_url=voting_pdf,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
-            votes = backfill_absent_councilors(votes)
 
         m_num = _SESSION_NUM_RE.match(stub.title)
         return RawSession(
@@ -134,4 +135,5 @@ class ZilinaScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
+            absences_inferred=True,
         )

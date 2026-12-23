@@ -85,6 +85,8 @@ class RawSession:
     fetched_at_utc: str = ""
     votes: list[RawVote] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # True when the source lists only councilors who were present, so absences are derived.
+    absences_inferred: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -101,4 +103,5 @@ class RawSession:
             "fetched_at_utc": self.fetched_at_utc,
             "votes": [v.as_dict() for v in self.votes],
             "warnings": list(self.warnings),
+            "absences_inferred": self.absences_inferred,
         }

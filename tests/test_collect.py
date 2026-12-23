@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from municipal_tracker.models import CouncilorMeta, CouncilorVote, RawSession, RawVote
+from municipal_tracker.registry import get_jurisdiction
+from municipal_tracker.scrapers.base import BaseScraper, SessionStub
+
+
+class FakeScraper(BaseScraper):
+    councilors: list[CouncilorMeta] = []
+
+    def fetch_councilors(self, client):
+        return self.councilors
+
+    def discover_sessions(self, client):
+        return [SessionStub("1", "1. zasadnutie", "2025-01-01", "https://example.test/1")]
+
+    def fetch_session(self, client, stub):
+        vote = RawVote("v1", 1, "Rozpočet", None, "u", records=[CouncilorVote("A B", "ZA", "Za")])
+        return RawSession("nitra", "1", "2022-2026", "1", "2025-01-01", "t", "u", votes=[vote])
+
+
+def collect(tmp_path: Path, *, version: int = 1, councilors: tuple[CouncilorMeta, ...] = ()):
+    scraper = FakeScraper(get_jurisdiction("nitra"), tmp_path)
+    scraper.parser_version = version
+    scraper.councilors = list(councilors)
+    return scraper.collect()
+
+
+def test_cached_sessions_are_refetched_after_a_parser_change(tmp_path: Path) -> None:
+    assert collect(tmp_path)["fetched"] == 1
+    assert collect(tmp_path)["skipped_cached"] == 1
+    assert collect(tmp_path, version=2)["fetched"] == 1
+    assert collect(tmp_path, version=2)["skipped_cached"] == 1
+
+
+def test_councilors_from_earlier_runs_and_terms_are_kept(tmp_path: Path) -> None:
+    def meta(name: str, group: str, term: str) -> CouncilorMeta:
+        return CouncilorMeta(name, name, group=group, term_id=term)
+
+    collect(
+        tmp_path,
+        councilors=(meta("Jana Nová", "A", "2022-2026"), meta("Peter Starý", "A", "2022-2026")),
+    )
+    collect(
+        tmp_path,
+        councilors=(
+            meta("Jana Nová", "B", "2026-2030"),
+            meta("Mgr. Peter Starý", "C", "2022-2026"),
+        ),
+    )
+    saved = json.loads((tmp_path / "nitra" / "councilors.json").read_text(encoding="utf-8"))
+    assert {(c["full_name"], c["term_id"], c["group"]) for c in saved["councilors"]} == {
+        ("Jana Nová", "2022-2026", "A"),
+        ("Jana Nová", "2026-2030", "B"),
+        ("Mgr. Peter Starý", "2022-2026", "C"),
+    }

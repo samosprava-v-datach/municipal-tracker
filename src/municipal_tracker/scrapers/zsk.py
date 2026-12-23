@@ -229,11 +229,13 @@ def parse_zsk_vote_xml(
 class ZskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Žilinského samosprávneho kraja (zilinskazupa.sk)."""
 
+    parser_version = 2
+
     def __init__(self, *args, max_vote_workers: int = 8, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.max_vote_workers = max_vote_workers
         self._session_meta: dict[str, dict[str, str]] = {}
-        self._discovered_clubs: dict[str, tuple[str, str]] = {}
+        self._discovered_clubs: dict[tuple[str, str], str] = {}
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []
@@ -323,7 +325,7 @@ class ZskScraper(BaseScraper):
                 )
             warnings.extend(vwarn)
             for cname, club in clubs.items():
-                self._discovered_clubs.setdefault(cname, (club, term_id))
+                self._discovered_clubs.setdefault((cname, term_id), club)
             if raw_vote is not None:
                 votes.append(raw_vote)
 
@@ -361,15 +363,8 @@ class ZskScraper(BaseScraper):
                     email=None,
                     term_id=term_id,
                     source_url=f"{ZSK_HOST}/samosprava/zastupitelstvo-zsk/poslanci-zastupitelstva-zsk/",
-                ).as_dict()
-                for name, (club, term_id) in sorted(self._discovered_clubs.items())
+                )
+                for (name, term_id), club in sorted(self._discovered_clubs.items())
             ]
-            self._write_json(
-                self.raw_dir / "councilors.json",
-                {
-                    "jurisdiction_slug": self.jurisdiction.slug,
-                    "fetched_at_utc": datetime.now(UTC).isoformat(),
-                    "councilors": councilors,
-                },
-            )
+            self._save_councilors(councilors)
         return counts
