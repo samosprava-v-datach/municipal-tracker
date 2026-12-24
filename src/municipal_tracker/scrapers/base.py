@@ -87,6 +87,8 @@ class BaseScraper(ABC):
 
             stubs = self.discover_sessions(client)
             counts["discovered"] = len(stubs)
+            if not stubs and any(self.sessions_dir.glob("*.json")):
+                raise RuntimeError("The portal lists no sessions, its layout has probably changed")
 
             for stub in stubs:
                 if skip_future and stub.session_date and stub.session_date > today_iso:

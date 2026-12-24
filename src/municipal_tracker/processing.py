@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
@@ -134,25 +133,36 @@ def _write_jsonl(path: Path, df: pl.DataFrame) -> None:
     df.write_ndjson(path)
 
 
+def load_sessions(slug: str, raw_dir: Path) -> list[dict]:
+    """Load the collected sessions, with one name per person and with derived absences."""
+    files = sorted((raw_dir / "sessions").glob("*.json"))
+    sessions = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    _apply_aliases(slug, sessions)
+    _add_whole_session_absences(sessions)
+    return sessions
+
+
+def _last_collected_utc(raw_dir: Path) -> str | None:
+    """Time of the last successful collection; a portal that fails keeps its earlier time."""
+    path = raw_dir / "_state.json"
+    return json.loads(path.read_text(encoding="utf-8"))["last_run_utc"] if path.exists() else None
+
+
 def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dict[str, object]:
     """Transform data/raw/<slug>/ into analysis-ready JSONL tables under data/processed/<slug>/."""
     jurisdiction = get_jurisdiction(slug)
     raw_dir = raw_root / slug
-    sessions_dir = raw_dir / "sessions"
     out_dir = processed_root / slug
     out_dir.mkdir(parents=True, exist_ok=True)
 
     councilor_lookup = _load_councilor_lookup(raw_dir)
-    session_files = sorted(sessions_dir.glob("*.json")) if sessions_dir.exists() else []
 
     session_rows: list[dict[str, object]] = []
     vote_rows: list[dict[str, object]] = []
     councilor_vote_rows: list[dict[str, object]] = []
     warnings_count = 0
 
-    sessions = [json.loads(sf.read_text(encoding="utf-8")) for sf in session_files]
-    _apply_aliases(slug, sessions)
-    _add_whole_session_absences(sessions)
+    sessions = load_sessions(slug, raw_dir)
 
     for sdata in sessions:
         votes = sdata.get("votes") or []
@@ -343,7 +353,7 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
     metadata: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "jurisdiction": jurisdiction.as_dict(),
-        "last_updated_utc": datetime.now(UTC).isoformat(),
+        "last_updated_utc": _last_collected_utc(raw_dir),
         "sessions_total": sessions_df.height,
         "sessions_with_votes": int(sessions_df.filter(pl.col("votes_count") > 0).height),
         "votes_total": votes_df.height,

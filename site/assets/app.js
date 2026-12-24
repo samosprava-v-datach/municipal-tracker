@@ -13,6 +13,7 @@ import {
   formatPct,
   formatSkDate,
   formatTerm,
+  formatUpdated,
   getParam,
   groupName,
   median,
@@ -24,6 +25,7 @@ import {
   voteDocLinks,
   voteHeading,
   wholePct,
+  wireReportLink,
   wireTabs,
 } from "./common.js";
 
@@ -33,6 +35,8 @@ const VOTES_PAGE = 10;
 const SESSIONS_PAGE = 10;
 // Same threshold as MIN_COMPARE_SESSIONS in site_data.py: fewer sessions say little about attendance.
 const MIN_SESSIONS = 5;
+// A place this far behind the most recently updated one could not be downloaded since.
+const STALE_MS = 7 * 86400 * 1000;
 const TOPICS = ["rozpočet", "parkovanie", "doprava", "plat", "dotácie", "nájom", "škola"];
 
 const state = {
@@ -64,6 +68,12 @@ let selectTab;
 
 /* ---------- Cities and regions ---------- */
 
+function isStale(j) {
+  const updated = (x) => Date.parse(x.summary.last_updated_utc);
+  const newest = Math.max(...state.jurisdictions.filter((x) => x.has_data).map(updated));
+  return newest - updated(j) >= STALE_MS;
+}
+
 function placeRow(j) {
   if (!j.has_data) {
     return `<li><span class="bar-row bar-row-empty"><span class="bar-name">${escapeHtml(
@@ -74,7 +84,11 @@ function placeRow(j) {
   const current = j.slug === state.place?.slug;
   return `<li><a class="bar-row" href="?${escapeHtml(params.toString())}" ${
     current ? 'aria-current="true"' : ""
-  }>${barRow({ name: placeName(j), rate: j.summary.median_participation })}</a></li>`;
+  }>${barRow({
+    name: placeName(j),
+    note: isStale(j) ? `Údaje z ${formatUpdated(j.summary.last_updated_utc)}` : "",
+    rate: j.summary.median_participation,
+  })}</a></li>`;
 }
 
 function placesNote() {
@@ -119,6 +133,9 @@ async function openPlace() {
     return;
   }
 
+  $("updatedNote").textContent = `Údaje sme aktualizovali ${formatUpdated(
+    j.summary.last_updated_utc,
+  )}.${isStale(j) ? " Novšie sa nám zatiaľ nepodarilo stiahnuť, posledné zasadnutia tu môžu chýbať." : ""}`;
   const manifest = await fetchJson(`${DATA_ROOT}/${j.slug}/manifest.json`);
   state.terms = manifest.terms;
   const requested = getParam("term");
@@ -767,4 +784,5 @@ async function init() {
   }
 }
 
+wireReportLink();
 init();
