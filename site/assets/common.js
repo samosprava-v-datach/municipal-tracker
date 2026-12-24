@@ -177,6 +177,24 @@ export function formatSkDate(isoDate) {
   return `${Number(parts[2])}. ${Number(parts[1])}. ${parts[0]}`;
 }
 
+/** Slovak calendar date of a UTC timestamp. */
+export function formatUpdated(timestamp) {
+  return new Intl.DateTimeFormat("sk-SK", { timeZone: "Europe/Bratislava" }).format(
+    new Date(timestamp),
+  );
+}
+
+/** Fill the report e-mail with the page as it is when the visitor clicks. */
+export function wireReportLink() {
+  const link = $("reportLink");
+  const address = link.getAttribute("href");
+  link.addEventListener("click", () => {
+    const subject = encodeURIComponent(`Chyba na stránke: ${document.title}`);
+    const body = encodeURIComponent(`Stránka: ${window.location.href}\r\n\r\nČo je nesprávne: `);
+    link.href = `${address}?subject=${subject}&body=${body}`;
+  });
+}
+
 export async function fetchJson(url) {
   const resp = await fetch(url, { cache: "no-store" });
   if (!resp.ok) {

@@ -19,7 +19,9 @@ Data is collected on a local machine, because some council portals block GitHub'
 uv run python scripts/publish.py
 ```
 
-It collects new sessions into `data/raw/`, uploads them as the `data` release and starts the deploy workflow, which processes the data and publishes the site. A council whose portal fails keeps its previous data. Use `--skip-collect` to upload the data as it is, or `--no-deploy` to upload only. Pushing to `main` redeploys the site with the last uploaded data.
+It collects new sessions into `data/raw/`, uploads them as the `data` release and starts the deploy workflow, which processes the data and publishes the site. A council whose portal fails keeps its previous data. Before uploading, the script compares the new data with the published data. It stops without publishing when a session lost votes, a vote title contains text of the results table, or the number of councilors in a term changed too much. If you checked the reported problems and the data is right, run it again with `--skip-collect --accept-problems`.
+
+The site shows for each council the date of its last successful collection. Use `--skip-collect` to upload the data as it is, or `--no-deploy` to upload only. Pushing to `main` redeploys the site with the last uploaded data.
 
 ## Requirements
 

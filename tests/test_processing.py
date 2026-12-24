@@ -222,6 +222,17 @@ def test_complete_rosters_are_not_extended(tmp_path: Path) -> None:
     assert rows["2022-2026", "Jana Nová"]["total_votes"] == 2
 
 
+def test_site_reports_when_the_data_was_collected_not_when_it_was_built(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "bsk"
+    write_session(raw_dir, 1, "2022-2026", {"Jana Nová": "ZA"})
+    collected = "2025-03-01T10:00:00+00:00"
+    (raw_dir / "_state.json").write_text(json.dumps({"last_run_utc": collected}), encoding="utf-8")
+    process_jurisdiction("bsk", tmp_path / "raw", tmp_path / "processed")
+    index = build_site_data(tmp_path / "processed", tmp_path / "site")
+    bsk = next(j for j in index["jurisdictions"] if j["slug"] == "bsk")
+    assert bsk["summary"]["last_updated_utc"] == collected
+
+
 def test_group_comes_from_the_term_of_the_vote(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "kosice"
     write_session(raw_dir, 1, "2022-2026", {"Jana Nová": "ZA"})

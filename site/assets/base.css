@@ -846,6 +846,12 @@ a.bar-row:hover .bar-name {
   font-weight: 800;
 }
 
+.site-footer {
+  padding: 24px 0 32px;
+  background: var(--hall);
+  overflow-wrap: anywhere;
+}
+
 #profileContent {
   padding-bottom: 64px;
 }

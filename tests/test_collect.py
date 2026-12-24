@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from municipal_tracker import collection
 from municipal_tracker.models import CouncilorMeta, CouncilorVote, RawSession, RawVote
 from municipal_tracker.registry import get_jurisdiction
@@ -58,6 +60,19 @@ def test_councilors_from_earlier_runs_and_terms_are_kept(tmp_path: Path) -> None
         ("Jana Nová", "2026-2030", "B"),
         ("Mgr. Peter Starý", "2022-2026", "C"),
     }
+
+
+def test_portal_that_suddenly_lists_no_sessions_keeps_its_last_update_time(tmp_path: Path) -> None:
+    class EmptyScraper(FakeScraper):
+        def discover_sessions(self, client):
+            return []
+
+    collect(tmp_path)
+    state = tmp_path / "nitra" / "_state.json"
+    before = state.read_text(encoding="utf-8")
+    with pytest.raises(RuntimeError, match="no sessions"):
+        EmptyScraper(get_jurisdiction("nitra"), tmp_path).collect()
+    assert state.read_text(encoding="utf-8") == before
 
 
 def test_failing_portal_does_not_stop_the_others_or_lose_data(tmp_path: Path, monkeypatch) -> None:

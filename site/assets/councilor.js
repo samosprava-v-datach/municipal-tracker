@@ -13,6 +13,7 @@ import {
   formatPct,
   formatSkDate,
   formatTerm,
+  formatUpdated,
   getParam,
   groupName,
   joinCouncilorVotes,
@@ -26,6 +27,7 @@ import {
   voteDocLinks,
   voteHeading,
   wholePct,
+  wireReportLink,
   wireTabs,
 } from "./common.js";
 
@@ -77,6 +79,9 @@ function renderHead() {
   document.title = `${d.councilor_name}, ${place} | Samospráva Dochádzka`;
   $("councilorName").textContent = d.councilor_name;
   $("councilorSub").textContent = [place, groupName(d.group)].filter(Boolean).join(", ");
+  $("updatedNote").textContent = `Údaje sme aktualizovali ${formatUpdated(
+    state.manifest.last_updated_utc,
+  )}.`;
 }
 
 function renderBackLink() {
@@ -407,4 +412,5 @@ async function init() {
   await loadTerm();
 }
 
+wireReportLink();
 init();
