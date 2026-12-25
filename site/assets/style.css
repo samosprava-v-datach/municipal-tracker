@@ -1,0 +1,780 @@
+/* Only what this site adds to samosprava.css: attendance bars, the council chamber, filters and vote lists. */
+[hidden] {
+  display: none !important;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+dl,
+dd {
+  margin: 0;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+select,
+summary {
+  cursor: pointer;
+}
+
+summary {
+  width: fit-content;
+  padding: 6px 0;
+  color: var(--brand);
+}
+
+.skip {
+  position: absolute;
+  left: -999px;
+}
+
+.skip:focus {
+  left: 8px;
+  top: 8px;
+  z-index: 1;
+  padding: 8px;
+  background: var(--bg);
+}
+
+.site-head a.name {
+  color: inherit;
+  text-decoration: none;
+}
+
+.site-foot {
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  max-width: 30ch;
+  font-size: clamp(24px, 3vw, 34px);
+  line-height: 1.12;
+}
+
+h3 {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+
+/* A line over the whole width starts a new part, as on the other sites. */
+.intro {
+  padding-block: 28px 44px;
+}
+
+.part {
+  padding-block: 30px 60px;
+  border-top: 3px solid var(--ink);
+}
+
+.lead {
+  max-width: 64ch;
+  margin-top: 14px;
+  font-size: 20px;
+}
+
+.places {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px 56px;
+}
+
+.places h2 {
+  margin-bottom: 8px;
+}
+
+.places-note {
+  margin-top: 24px;
+}
+
+/* Lists of names with an attendance bar */
+.bar-list > li {
+  border-bottom: 1px solid var(--line);
+}
+
+.bar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: baseline;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+}
+
+/* The background reaches past the text, so the text stays aligned with the headings. */
+a.bar-row:hover,
+button.bar-row:hover,
+.bar-row[aria-current],
+.bar-row[aria-pressed='true'] {
+  background: var(--t7);
+  box-shadow:
+    -10px 0 var(--t7),
+    10px 0 var(--t7);
+}
+
+.bar-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+:is(a, button).bar-row .bar-name {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.bar-value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.bar-track {
+  display: block;
+  grid-column: 1 / -1;
+  height: 12px;
+  background: var(--t7);
+}
+
+:is(a, button).bar-row:hover .bar-track,
+.bar-row[aria-current] .bar-track,
+.bar-row[aria-pressed='true'] .bar-track {
+  background: var(--bg);
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+}
+
+.bar-note {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* Place and profile heading */
+.back-link {
+  display: inline-block;
+  margin-bottom: 18px;
+}
+
+.place-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 32px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.place-head > div {
+  min-width: 0;
+}
+
+.place-head h1 {
+  overflow-wrap: anywhere;
+}
+
+.place-head p {
+  margin-top: 6px;
+}
+
+.headline {
+  font: 900 clamp(24px, 3vw, 34px) / 1.12 var(--display);
+  text-wrap: balance;
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 28px 48px;
+  align-items: center;
+  margin-top: 28px;
+}
+
+.overview-text {
+  display: grid;
+  gap: 18px;
+}
+
+.overview-text .note {
+  font-size: 15px;
+}
+
+/* Council chamber: the stronger the colour, the higher the attendance. An empty seat is often absent. */
+.band-high {
+  --seat: var(--t1);
+}
+
+.band-mid {
+  --seat: var(--t3);
+}
+
+.band-low {
+  --seat: var(--bg);
+  --edge: var(--muted);
+}
+
+.chamber {
+  position: relative;
+}
+
+.chamber svg {
+  display: block;
+  width: 100%;
+}
+
+.seat {
+  fill: var(--seat);
+  stroke: var(--edge, var(--seat));
+  stroke-width: 2;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.seat:hover,
+.seat-pinned {
+  stroke: var(--ink);
+  stroke-width: 3;
+}
+
+.seat-dim {
+  opacity: 0.18;
+}
+
+.chamber-info {
+  position: absolute;
+  bottom: 2%;
+  left: 33%;
+  display: grid;
+  justify-items: center;
+  width: 34%;
+  font-size: clamp(13px, 1.6vw, 16px);
+  line-height: 1.3;
+  text-align: center;
+}
+
+.chamber-info strong {
+  font: 800 clamp(16px, 2vw, 20px) / 1.15 var(--display);
+}
+
+/* Attendance groups, also the chamber's legend */
+.band-filters {
+  display: grid;
+}
+
+.band-filter {
+  display: grid;
+  grid-template-columns: 18px 2.4rem 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: none;
+  line-height: 1.3;
+  text-align: left;
+}
+
+.band-filter:hover,
+.status-count:hover {
+  background: var(--t7);
+}
+
+.band-filter[aria-pressed='true'],
+.status-count[aria-pressed='true'] {
+  border-color: var(--brand);
+  background: var(--t7);
+}
+
+.band-count {
+  font: 900 28px/1.1 var(--display);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.swatch {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--edge, var(--seat));
+  border-radius: 9px 9px 4px 4px;
+  background: var(--seat);
+}
+
+/* Notices */
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  background: var(--t7);
+}
+
+.notice p {
+  flex: 1 1 280px;
+}
+
+.notice-error {
+  margin-block: 24px;
+  border: 2px solid var(--ink);
+  background: none;
+}
+
+/* Tabs */
+.tabs {
+  display: flex;
+  gap: 24px;
+  margin: 20px 0 24px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs button {
+  flex: none;
+  padding: 10px 0 12px;
+  border: 0;
+  background: none;
+}
+
+.tabs button:hover {
+  color: var(--brand);
+}
+
+.tabs button[aria-selected='true'] {
+  box-shadow: inset 0 -4px var(--brand);
+  font-weight: 700;
+}
+
+.tabs button:focus-visible {
+  outline-offset: -3px;
+}
+
+[role='tabpanel'] h2 {
+  margin: 44px 0 8px;
+}
+
+[role='tabpanel'] > h2:first-child,
+[role='tabpanel'] .places h2 {
+  margin-top: 0;
+}
+
+[role='tabpanel'] .places {
+  margin-top: 24px;
+}
+
+/* Forms */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.field {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.field > span {
+  font-size: 15px;
+}
+
+.field-grow {
+  flex: 1 1 260px;
+}
+
+.field input,
+.field select {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  background: var(--bg);
+}
+
+.filters .field:not(.field-grow) {
+  flex: 0 1 230px;
+}
+
+.check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.check input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 3px 0 0;
+  accent-color: var(--brand);
+}
+
+.button {
+  min-height: 48px;
+  padding: 8px 18px;
+  border: 1px solid var(--brand);
+  border-radius: 4px;
+  background: var(--brand);
+  color: var(--on-brand);
+  font-weight: 700;
+}
+
+.button:hover {
+  background: var(--t2);
+}
+
+.downloads .button {
+  border-color: var(--muted);
+  background: none;
+  color: var(--brand);
+}
+
+.downloads .button:hover {
+  background: var(--t7);
+}
+
+[role='tabpanel'] > .button {
+  display: block;
+  margin: 18px auto 0;
+}
+
+.link-button {
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.settings {
+  margin-top: 16px;
+}
+
+#profileContent > .settings:first-child {
+  margin-top: 0;
+}
+
+.settings-body {
+  display: grid;
+  gap: 12px;
+  padding: 10px 0 6px;
+}
+
+.downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.chip {
+  min-height: 38px;
+  padding: 3px 11px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--t7);
+}
+
+.chip:hover {
+  background: var(--t5);
+}
+
+.chip[aria-pressed='true'] {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+
+.result-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+  margin: 20px 0 6px;
+}
+
+.result-line p {
+  font-weight: 700;
+}
+
+/* Votes and sessions */
+.vote-ZA {
+  --c: var(--vote-for);
+}
+.vote-PROTI {
+  --c: var(--vote-against);
+}
+.vote-ZDRZAL_SA {
+  --c: var(--vote-abstain);
+}
+.vote-NEHLASOVAL {
+  --c: var(--vote-none);
+}
+.vote-NEPRITOMNY {
+  --c: var(--vote-absent);
+}
+
+.votes i {
+  background: var(--c);
+}
+
+.vote-list > li,
+.row-list > li {
+  display: grid;
+  gap: 6px;
+  padding: 20px 0;
+  border-top: 1px solid var(--line);
+}
+
+:is(.vote-list, .row-list) :is(h3, p) {
+  max-width: 78ch;
+}
+
+.vote-list .votes {
+  height: 16px;
+  margin-top: 6px;
+}
+
+.vote-list .key {
+  margin-top: 0;
+}
+
+/* Only answers drawn in the bar have a colour. */
+.key li:not([class])::before {
+  content: none;
+}
+
+.doc-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  font-size: 15px;
+}
+
+.row-list > .vote-row {
+  grid-template-columns: 124px minmax(0, 1fr);
+  gap: 8px 20px;
+  align-items: start;
+}
+
+.vote-row > div {
+  display: grid;
+  gap: 6px;
+}
+
+.status {
+  font-weight: 700;
+}
+
+.status::before,
+.status-count::before {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-right: 7px;
+  vertical-align: -1px;
+  background: var(--c);
+}
+
+/* Attendance over time */
+.trend {
+  display: flex;
+  gap: 3px;
+  height: 180px;
+  margin-top: 16px;
+  border-bottom: 2px solid var(--ink);
+}
+
+.trend-slot {
+  display: flex;
+  flex: 1 1 0;
+  align-items: flex-end;
+  max-width: 48px;
+}
+
+.trend-slot > span {
+  width: 100%;
+}
+
+.trend-slot:hover {
+  background: var(--t7);
+}
+
+.trend-dates {
+  display: flex;
+  justify-content: space-between;
+  max-width: none;
+  margin-top: 4px;
+  font-size: 15px;
+}
+
+/* Profile */
+.profile-overview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px 56px;
+  margin: 28px 0 16px;
+}
+
+.big-bar {
+  position: relative;
+  margin: 16px 0 12px;
+}
+
+.big-bar .bar-track {
+  height: 44px;
+}
+
+.profile-overview .votes {
+  margin: 16px 0 10px;
+}
+
+.median-mark {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  width: 6px;
+  margin-left: -3px;
+  border: 1px solid var(--bg);
+  background: var(--ink);
+}
+
+.status-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-left: -10px;
+}
+
+.status-count {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 4px 8px;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: none;
+}
+
+.status-count strong {
+  margin-left: 7px;
+}
+
+/* Detailed table */
+.table-wrap {
+  overflow-x: auto;
+}
+
+.data :is(th, td) {
+  padding-right: 20px;
+  white-space: nowrap;
+}
+
+.data tbody th {
+  color: inherit;
+  font-size: inherit;
+}
+
+/* Help */
+.help dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 56px;
+  margin-top: 18px;
+}
+
+.help dt {
+  font: 800 19px/1.25 var(--display);
+  margin-bottom: 4px;
+}
+
+@media (max-width: 860px) {
+  .overview,
+  .profile-overview,
+  .places,
+  .help dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .intro {
+    padding-block: 14px 32px;
+  }
+
+  .part {
+    padding-block: 22px 40px;
+  }
+
+  .lead {
+    font-size: 18px;
+  }
+}
+
+@media (max-width: 560px) {
+  /* No room for long names inside the chamber */
+  .chamber-info {
+    position: static;
+    align-content: start;
+    width: 100%;
+    min-height: 5.2rem;
+    margin-top: 12px;
+    font-size: 16px;
+  }
+
+  .tabs {
+    gap: 12px;
+    justify-content: space-between;
+  }
+
+  .tabs button {
+    font-size: min(16px, 3.9vw);
+  }
+
+  .filters .field:not(.field-grow) {
+    flex: 1 1 140px;
+  }
+
+  .row-list > .vote-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .trend {
+    gap: 1px;
+    height: 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .seat {
+    transition: none;
+  }
+}

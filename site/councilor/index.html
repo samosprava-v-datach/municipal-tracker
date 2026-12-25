@@ -3,33 +3,33 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Profil poslanca | Samospráva Dochádzka</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap"
-    />
-    <link rel="stylesheet" href="../assets/base.css" />
+    <title>Profil poslanca | Hlasovania v mestách a krajoch</title>
+    <link rel="icon" href="../assets/logo/favicon.svg" />
+    <link rel="stylesheet" href="../assets/samosprava.css" />
+    <link rel="stylesheet" href="../assets/style.css" />
+    <script src="../assets/theme.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#content">Preskočiť na obsah</a>
-    <header class="site-header">
-      <div class="container site-header-row">
-        <a class="site-name" href="../">Samospráva Dochádzka</a>
-        <a class="header-link" href="../#ako">Ako čítať čísla</a>
+    <a class="skip" href="#content">Preskočiť na obsah</a>
+    <header class="site-head">
+      <div class="wrap">
+        <img src="../assets/logo/logo.svg" alt="" />
+        <b>Samospráva v dátach</b>
+        <a class="name" href="../">Hlasovania v mestách a krajoch</a>
+        <small>neoficiálny projekt</small>
+        <a class="src" href="../#zdroje">Odkiaľ sú údaje</a>
       </div>
     </header>
 
     <main id="content">
-      <section class="band">
-        <div class="container">
+      <section class="intro">
+        <div class="wrap">
           <a class="back-link" id="backLink" href="../">Späť na všetkých poslancov</a>
           <div class="place-head">
             <div>
               <h1 id="councilorName">Načítavam…</h1>
-              <p class="muted" id="councilorSub"></p>
-              <p class="muted" id="updatedNote"></p>
+              <p class="note" id="councilorSub"></p>
+              <p class="note" id="updatedNote"></p>
             </div>
             <label class="field" id="termField" hidden>
               <span>Volebné obdobie</span>
@@ -41,19 +41,20 @@
             <div>
               <p class="headline" id="headline"></p>
               <div class="big-bar" id="bigBar"></div>
-              <p class="muted" id="medianNote"></p>
+              <p class="note" id="medianNote"></p>
             </div>
             <div>
               <h2>Ako hlasuje</h2>
-              <div class="split-bar split-bar-large" id="splitBar" aria-hidden="true"></div>
+              <div class="votes" id="splitBar" aria-hidden="true"></div>
               <div class="status-counts" id="statusCounts" role="group" aria-label="Zobraziť hlasovania podľa odpovede"></div>
             </div>
           </div>
-          <p class="muted" id="rangeNote"></p>
+          <p class="note" id="rangeNote"></p>
         </div>
       </section>
 
-      <div class="container">
+      <div class="part">
+        <div class="wrap">
         <div class="notice notice-error" id="pageError" role="alert" hidden></div>
         <div id="profileContent" hidden>
           <details class="settings">
@@ -112,7 +113,7 @@
           </section>
 
           <section role="tabpanel" id="panel-zhoda" aria-labelledby="tab-zhoda" hidden>
-            <p class="muted" id="alignmentNote"></p>
+            <p class="note" id="alignmentNote"></p>
             <div class="places" id="alignment">
               <div>
                 <h2>Najčastejšie hlasuje rovnako</h2>
@@ -125,13 +126,25 @@
             </div>
           </section>
         </div>
+        </div>
       </div>
     </main>
 
-    <footer class="site-footer">
-      <div class="container">
+    <footer class="site-foot">
+      <div class="wrap">
+        <b>Samospráva v dátach</b>
+        <p class="note">
+          Toto nie je oficiálna stránka mesta ani kraja. Zdroj: záznamy o hlasovaní, ktoré mestá a
+          kraje zverejňujú na svojich stránkach. Údaje sme spočítali a upravili.
+          <a href="../#ako">Ako čítať čísla</a>
+        </p>
+        <ul>
+          <li><a href="https://samosprava-v-datach.github.io/trnava-crzp/">Výdavky mesta Trnava</a></li>
+          <li><a href="https://samosprava-v-datach.github.io/trnava-byvanie/">Byty a obyvatelia Trnavy</a></li>
+          <li><a href="https://samosprava-v-datach.github.io/bratislava-byvanie/">Byty a obyvatelia Bratislavy</a></li>
+        </ul>
         <p>
-          <strong>Našli ste chybu?</strong> Napíšte nám na
+          Našli ste chybu? Napíšte nám na
           <a id="reportLink" href="mailto:samosprava.data.opravy@gmail.com"
             >samosprava.data.opravy@gmail.com</a
           >

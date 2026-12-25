@@ -3,35 +3,37 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Samospráva Dochádzka: účasť poslancov miest a krajov</title>
+    <title>Kto chodí hlasovať a kto chýba | Hlasovania v mestách a krajoch</title>
     <meta
       name="description"
       content="Koľko hlasovaní vynechali poslanci vášho mesta alebo kraja a ako hlasovali. Pri každom hlasovaní je odkaz na oficiálny záznam."
     />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap"
-    />
-    <link rel="stylesheet" href="assets/base.css" />
+    <link rel="icon" href="assets/logo/favicon.svg" />
+    <link rel="stylesheet" href="assets/samosprava.css" />
+    <link rel="stylesheet" href="assets/style.css" />
+    <script src="assets/theme.js"></script>
   </head>
   <body>
-    <a class="skip-link" href="#content">Preskočiť na obsah</a>
-    <header class="site-header">
-      <div class="container site-header-row">
-        <a class="site-name" href="./">Samospráva Dochádzka</a>
-        <a class="header-link" href="#ako">Ako čítať čísla</a>
+    <a class="skip" href="#content">Preskočiť na obsah</a>
+    <header class="site-head">
+      <div class="wrap">
+        <img src="assets/logo/logo.svg" alt="" />
+        <b>Samospráva v dátach</b>
+        <a class="name" href="./">Hlasovania v mestách a krajoch</a>
+        <small>neoficiálny projekt</small>
+        <a class="src" href="#zdroje">Odkiaľ sú údaje</a>
       </div>
     </header>
 
     <main id="content">
-      <div class="container notice notice-error" id="pageError" role="alert" hidden></div>
+      <div class="wrap">
+        <div class="notice notice-error" id="pageError" role="alert" hidden></div>
+      </div>
 
       <!-- Start page: choose a city or region -->
       <div id="homeView" hidden>
-        <section class="band">
-          <div class="container home-intro">
+        <section class="intro">
+          <div class="wrap">
             <h1>Kto chodí hlasovať a kto chýba</h1>
             <p class="lead">
               Vyberte si svoje mesto alebo kraj. Pri každom poslancovi nájdete, koľko hlasovaní
@@ -39,31 +41,33 @@
             </p>
           </div>
         </section>
-        <div class="container">
-          <p class="muted places-note" id="placesNote"></p>
-          <div class="places">
-            <section>
-              <h2>Mestá</h2>
-              <ul class="bar-list" id="cityPlaces"></ul>
-            </section>
-            <section>
-              <h2>Samosprávne kraje</h2>
-              <ul class="bar-list" id="regionPlaces"></ul>
-            </section>
+        <div class="part">
+          <div class="wrap">
+            <div class="places">
+              <section>
+                <h2>Mestá</h2>
+                <ul class="bar-list" id="cityPlaces"></ul>
+              </section>
+              <section>
+                <h2>Samosprávne kraje</h2>
+                <ul class="bar-list" id="regionPlaces"></ul>
+              </section>
+            </div>
+            <p class="note places-note" id="placesNote"></p>
           </div>
         </div>
       </div>
 
       <!-- One city or region -->
       <div id="placeView" hidden>
-        <section class="band">
-          <div class="container">
+        <section class="intro">
+          <div class="wrap">
             <a class="back-link" href="./">Zmeniť mesto alebo kraj</a>
             <div class="place-head">
               <div>
                 <h1 id="placeName"></h1>
-                <p class="muted" id="placeBody"></p>
-                <p class="muted" id="updatedNote"></p>
+                <p class="note" id="placeBody"></p>
+                <p class="note" id="updatedNote"></p>
               </div>
               <label class="field" id="termField" hidden>
                 <span>Volebné obdobie</span>
@@ -79,13 +83,14 @@
               <div class="overview-text">
                 <p class="headline" id="headline"></p>
                 <div class="band-filters" id="bandFilters" role="group" aria-label="Zobraziť poslancov podľa účasti"></div>
-                <p class="muted" id="overviewRange"></p>
+                <p class="note" id="overviewRange"></p>
               </div>
             </div>
           </div>
         </section>
 
-        <div class="container" id="placeContent" hidden>
+        <div class="part" id="placeContent" hidden>
+          <div class="wrap">
           <div class="notice" id="termNotice" hidden></div>
 
           <div class="tabs" role="tablist" aria-label="Čo chcete vidieť">
@@ -137,7 +142,7 @@
 
             <div id="groupSection">
               <h2 id="groupHeading"></h2>
-              <p class="muted">Kliknite na skupinu a v zozname ostanú len jej poslanci.</p>
+              <p class="note">Kliknite na skupinu a v zozname ostanú len jej poslanci.</p>
               <ul class="bar-list" id="groupList"></ul>
             </div>
 
@@ -149,7 +154,7 @@
                   <button type="button" class="button" id="exportCouncilorsJson">Stiahnuť JSON</button>
                 </div>
                 <div class="table-wrap" tabindex="0" role="region" aria-label="Podrobná tabuľka poslancov">
-                  <table class="data-table">
+                  <table class="data">
                     <thead>
                       <tr>
                         <th scope="col">Poslanec</th>
@@ -199,7 +204,7 @@
 
           <section role="tabpanel" id="panel-zasadnutia" aria-labelledby="tab-zasadnutia" hidden>
             <h2>Účasť na jednotlivých zasadnutiach</h2>
-            <p class="muted">Jeden stĺpec je jedno zasadnutie, jeho výška je účasť poslancov.</p>
+            <p class="note">Jeden stĺpec je jedno zasadnutie, jeho výška je účasť poslancov.</p>
             <div id="trendChart"></div>
             <h2>Zoznam zasadnutí</h2>
             <ul class="row-list" id="sessionsList"></ul>
@@ -208,13 +213,15 @@
 
           <section role="tabpanel" id="panel-porovnanie" aria-labelledby="tab-porovnanie" hidden>
             <h2>Ako sú na tom ostatné mestá a kraje</h2>
-            <p class="muted" id="compareNote"></p>
+            <p class="note" id="compareNote"></p>
             <ul class="bar-list" id="compareList"></ul>
           </section>
+          </div>
         </div>
       </div>
 
-      <section class="container help" id="ako">
+      <section class="part help" id="ako">
+        <div class="wrap">
         <h2>Ako čítať čísla</h2>
         <dl>
           <div>
@@ -244,7 +251,7 @@
               Dôvod tu nenájdete. Mohol byť chorý, alebo nehlasoval pre konflikt záujmov.
             </dd>
           </div>
-          <div>
+          <div id="zdroje">
             <dt>Odkiaľ sú údaje</dt>
             <dd>
               Zo záznamov, ktoré mestá a kraje zverejňujú na svojich stránkach. Pri každom hlasovaní
@@ -255,13 +262,24 @@
             </dd>
           </div>
         </dl>
+        </div>
       </section>
     </main>
 
-    <footer class="site-footer">
-      <div class="container">
+    <footer class="site-foot">
+      <div class="wrap">
+        <b>Samospráva v dátach</b>
+        <p class="note">
+          Toto nie je oficiálna stránka mesta ani kraja. Zdroj: záznamy o hlasovaní, ktoré mestá a
+          kraje zverejňujú na svojich stránkach. Údaje sme spočítali a upravili.
+        </p>
+        <ul>
+          <li><a href="https://samosprava-v-datach.github.io/trnava-crzp/">Výdavky mesta Trnava</a></li>
+          <li><a href="https://samosprava-v-datach.github.io/trnava-byvanie/">Byty a obyvatelia Trnavy</a></li>
+          <li><a href="https://samosprava-v-datach.github.io/bratislava-byvanie/">Byty a obyvatelia Bratislavy</a></li>
+        </ul>
         <p>
-          <strong>Našli ste chybu?</strong> Napíšte nám na
+          Našli ste chybu? Napíšte nám na
           <a id="reportLink" href="mailto:samosprava.data.opravy@gmail.com"
             >samosprava.data.opravy@gmail.com</a
           >
