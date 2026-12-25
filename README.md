@@ -42,7 +42,7 @@ Open `http://localhost:8000` in your browser.
 
 ## Design
 
-The site uses the shared design of [Samospráva v dátach](https://github.com/samosprava-v-datach). `samosprava.css`, `theme.js`, `fonts/` and `logo/` in `site/assets/` are copies from the `design` repository. Change them there and copy them here. `site/assets/style.css` holds only what this site adds.
+The site uses the shared design of [Samospráva v dátach](https://github.com/samosprava-v-datach). `samosprava.css`, `theme.js`, `report.js`, `fonts/` and `logo/` in `site/assets/` are copies from the `design` repository. Change them there and copy them here. `site/assets/style.css` holds only what this site adds.
 
 ## Adding a new city, municipality, or VÚC
 
