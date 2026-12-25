@@ -2,7 +2,6 @@ import {
   $,
   STATUS_LABELS,
   STATUS_TEXT,
-  bandOf,
   barRow,
   downloadCsv,
   downloadJson,
@@ -76,7 +75,7 @@ function computeStats(votes) {
 function renderHead() {
   const d = state.detail;
   const place = placeName(state.manifest.jurisdiction);
-  document.title = `${d.councilor_name}, ${place} | Samospráva Dochádzka`;
+  document.title = `${d.councilor_name}, ${place} | Hlasovania v mestách a krajoch`;
   $("councilorName").textContent = d.councilor_name;
   $("councilorSub").textContent = [place, groupName(d.group)].filter(Boolean).join(", ");
   $("updatedNote").textContent = `Údaje sme aktualizovali ${formatUpdated(
@@ -100,9 +99,9 @@ function renderOverview(votes) {
   }
   $("headline").textContent = `Účasť na ${wholePct(st.rate)} zo 100 hlasovaní`;
   const typical = state.typicalRate;
-  $("bigBar").innerHTML = `<span class="bar-track"><span class="bar-fill band-${bandOf(
-    st.rate,
-  )}" style="width:${(st.rate * 100).toFixed(1)}%"></span></span>${
+  $("bigBar").innerHTML = `<span class="bar-track"><span class="bar-fill" style="width:${(
+    st.rate * 100
+  ).toFixed(1)}%"></span></span>${
     typical === null
       ? ""
       : `<span class="median-mark" style="left:${(typical * 100).toFixed(1)}%"></span>`
@@ -113,13 +112,13 @@ function renderOverview(votes) {
       : `Zvislá čiarka je typický poslanec tohto zastupiteľstva (${formatPct(typical)}).`;
 
   $("splitBar").innerHTML = STATUSES.map(
-    (s) => `<span class="status-bg-${s}" style="flex-grow:${st.counts[s]}"></span>`,
+    (s) => `<i class="vote-${s}" style="flex:${st.counts[s]}"></i>`,
   ).join("");
   $("statusCounts").innerHTML = STATUSES.map(
     (s) =>
-      `<button type="button" class="status-count" data-status="${s}" aria-pressed="${
+      `<button type="button" class="status-count vote-${s}" data-status="${s}" aria-pressed="${
         state.status === s
-      }"><span class="swatch status-bg-${s}"></span>${STATUS_TEXT[s]} <strong>${formatInt(
+      }">${STATUS_TEXT[s]} <strong>${formatInt(
         st.counts[s],
       )}</strong></button>`,
   ).join("");
@@ -197,10 +196,9 @@ function renderAlignment() {
             p.same_votes,
           )} ${outOf(p.shared_votes)}`,
           rate: p.agreement_rate,
-          band: "neutral",
         })}</a></li>`;
       })
-      .join("") || `<li class="muted">Spoločných hlasovaní je na porovnanie málo.</li>`;
+      .join("") || `<li class="note">Spoločných hlasovaní je na porovnanie málo.</li>`;
   $("alliesList").innerHTML = list(align.allies);
   $("opponentsList").innerHTML = list(align.opponents);
 }
@@ -231,11 +229,11 @@ function renderVotes() {
     .map((v) => {
       const { heading, context } = voteHeading(v);
       return `<li class="vote-row">
-        <span class="status status-${v.status}">${STATUS_TEXT[v.status]}</span>
+        <span class="status vote-${v.status}">${STATUS_TEXT[v.status]}</span>
         <div>
           <h3>${escapeHtml(heading)}</h3>
           ${context ? `<p>${escapeHtml(context)}</p>` : ""}
-          <p class="muted">${formatSkDate(v.session_date)}, ${escapeHtml(v.session_title)}</p>
+          <p class="note">${formatSkDate(v.session_date)}, ${escapeHtml(v.session_title)}</p>
           <p class="doc-links">${voteDocLinks(v)}</p>
         </div>
       </li>`;

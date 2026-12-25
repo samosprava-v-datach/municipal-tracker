@@ -79,11 +79,11 @@ export function placeName(jurisdiction) {
 }
 
 /** Row content of a .bar-list item: name, optional note, bar and percentage. */
-export function barRow({ name, note = "", rate, band = bandOf(rate) }) {
+export function barRow({ name, note = "", rate }) {
   return `
     <span class="bar-name">${escapeHtml(name)}</span>
-    <span class="bar-value band-text-${band}">${formatPct(rate)}</span>
-    <span class="bar-track"><span class="bar-fill band-${band}" style="width:${(rate * 100).toFixed(1)}%"></span></span>
+    <span class="bar-value">${formatPct(rate)}</span>
+    <span class="bar-track"><span class="bar-fill" style="width:${(rate * 100).toFixed(1)}%"></span></span>
     ${note ? `<span class="bar-note">${escapeHtml(note)}</span>` : ""}`;
 }
 

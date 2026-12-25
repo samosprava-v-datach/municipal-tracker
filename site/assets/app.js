@@ -122,7 +122,7 @@ function renderComparison() {
 
 async function openPlace() {
   const j = state.place;
-  document.title = `${placeName(j)} | Samospráva Dochádzka`;
+  document.title = `${placeName(j)} | Hlasovania v mestách a krajoch`;
   $("placeName").textContent = placeName(j);
   $("placeBody").innerHTML = `${escapeHtml(j.body_name)}. <a href="${escapeHtml(
     j.official_portal_url,
@@ -501,18 +501,15 @@ function voteCard(v) {
       : "";
   const dissent =
     people("Proti", v.against_councilors) + people("Zdržali sa", v.abstain_councilors);
-  return `<li class="vote">
+  return `<li>
     <h3>${escapeHtml(heading)}</h3>
     ${context ? `<p>${escapeHtml(context)}</p>` : ""}
-    <p class="muted">${formatSkDate(v.session_date)}, ${escapeHtml(v.session_title)}</p>
-    <div class="split-bar" aria-hidden="true">${counts
-      .map(([code, , n]) => `<span class="status-bg-${code}" style="flex-grow:${n}"></span>`)
+    <p class="note">${formatSkDate(v.session_date)}, ${escapeHtml(v.session_title)}</p>
+    <div class="votes" aria-hidden="true">${counts
+      .map(([code, , n]) => `<i class="vote-${code}" style="flex:${n}"></i>`)
       .join("")}</div>
-    <ul class="vote-counts">${counts
-      .map(
-        ([code, label, n]) =>
-          `<li><span class="swatch status-bg-${code}"></span>${label} <strong>${n}</strong></li>`,
-      )
+    <ul class="key">${counts
+      .map(([code, label, n]) => `<li class="vote-${code}">${label} <strong>${n}</strong></li>`)
       .join("")}<li>Nehlasovali <strong>${v.not_voting_count}</strong></li><li>Neprítomní <strong>${
         v.absent_count
       }</strong></li></ul>
@@ -551,12 +548,12 @@ function renderSessions() {
           (t) =>
             `<span class="trend-slot" title="${escapeHtml(
               `${formatSkDate(t.session_date)}: účasť ${formatPct(t.participation_rate)}`,
-            )}"><span class="band-${bandOf(t.participation_rate)}" style="height:${(
+            )}"><span class="bar-fill" style="height:${(
               t.participation_rate * 100
             ).toFixed(1)}%"></span></span>`,
         )
         .join("")}</div>
-      <div class="trend-dates muted"><span>${formatSkDate(trends[0].session_date)}</span>${
+      <div class="trend-dates note"><span>${formatSkDate(trends[0].session_date)}</span>${
         trends.length > 1 ? `<span>${formatSkDate(trends.at(-1).session_date)}</span>` : ""
       }</div>`
     : `<p>V tomto období nie sú žiadne zasadnutia.</p>`;
@@ -568,7 +565,7 @@ function renderSessions() {
       const rate = rates.get(s.session_id);
       return `<li>
         <h3>${escapeHtml(s.title)}</h3>
-        <p class="muted">${formatSkDate(s.session_date)}, ${plural(
+        <p class="note">${formatSkDate(s.session_date)}, ${plural(
           s.votes_count,
           "hlasovanie",
           "hlasovania",
@@ -778,7 +775,9 @@ async function init() {
       renderHome();
     }
     // The help section moves down once the content above it is rendered
-    if (window.location.hash === "#ako") $("ako").scrollIntoView();
+    if (["#ako", "#zdroje"].includes(window.location.hash)) {
+      $(window.location.hash.slice(1)).scrollIntoView();
+    }
   } catch {
     showError("Údaje sa nepodarilo načítať. Skontrolujte pripojenie a obnovte stránku.");
   }
