@@ -34,3 +34,30 @@
     show();
   });
 })();
+
+// Count the visit in GoatCounter: https://samosprava-v-datach.goatcounter.com
+// Their count.js is not used, because it sends the whole query and searches can contain names of people.
+// Only the page, the city in the voting site, the referrer without its query, the title and the screen width are sent.
+(() => {
+  if (location.hostname !== "samosprava-v-datach.github.io" || navigator.webdriver) return;
+  const count = () => {
+    const city = new URLSearchParams(location.search).get("city");
+    navigator.sendBeacon("https://samosprava-v-datach.goatcounter.com/count?" + new URLSearchParams({
+      p: location.pathname.replace(/index\.html$/, "") + (city && /^[a-z-]+$/.test(city) ? `?city=${city}` : ""),
+      r: document.referrer.split(/[?#]/)[0],
+      t: document.title,
+      s: screen.width,
+      rnd: Math.random().toString(36).slice(2, 7),
+    }));
+  };
+  // A page opened in a background tab counts when the visitor first looks at it.
+  const whenVisible = () => {
+    if (document.visibilityState !== "visible") return;
+    document.removeEventListener("visibilitychange", whenVisible);
+    count();
+  };
+  addEventListener("DOMContentLoaded", () => {
+    document.addEventListener("visibilitychange", whenVisible);
+    whenVisible();
+  });
+})();
