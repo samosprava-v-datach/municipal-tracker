@@ -40,7 +40,20 @@
 // Only the page, the city in the voting site, the referrer without its query, the title and the screen width are sent.
 (() => {
   if (location.hostname !== "samosprava-v-datach.github.io" || navigator.webdriver) return;
+  // Open any page with #toggle-goatcounter to stop or resume counting of this browser on all sites.
+  // The address and the saved value are the same as in count.js, so the link in the GoatCounter settings works.
+  const toggle = () => {
+    if (location.hash !== "#toggle-goatcounter") return;
+    const skip = localStorage.getItem("skipgc") !== "t";
+    if (skip) localStorage.setItem("skipgc", "t");
+    else localStorage.removeItem("skipgc");
+    history.replaceState(null, "", location.pathname + location.search); // a reload must not switch it back
+    alert(skip ? "Návštevy z tohto prehliadača sa už nepočítajú." : "Návštevy z tohto prehliadača sa znova počítajú.");
+  };
+  toggle();
+  addEventListener("hashchange", toggle);
   const count = () => {
+    if (localStorage.getItem("skipgc") === "t") return;
     const city = new URLSearchParams(location.search).get("city");
     navigator.sendBeacon("https://samosprava-v-datach.goatcounter.com/count?" + new URLSearchParams({
       p: location.pathname.replace(/index\.html$/, "") + (city && /^[a-z-]+$/.test(city) ? `?city=${city}` : ""),
