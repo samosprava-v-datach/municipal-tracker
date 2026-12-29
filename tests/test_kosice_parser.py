@@ -77,6 +77,8 @@ def test_build_kosice_sessions_for_term() -> None:
 
 def test_older_table_names_the_club_column_differently(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.kosice.sk":
+            return httpx.Response(200)
         columns = request.url.params["outFields"].split(",")
         if "2018_-_2022" not in str(httpx.URL(request.url).path):
             return httpx.Response(200, json={"features": []})

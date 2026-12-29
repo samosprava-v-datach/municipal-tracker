@@ -1,20 +1,25 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
 import httpx
+import pymupdf
+from bs4 import BeautifulSoup
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
+from ..processing import TITLES_RE, strip_diacritics
 from .base import BaseScraper, SessionStub
 
 logger = logging.getLogger(__name__)
 
 ARCGIS_ORG_BASE = "https://services-eu1.arcgis.com/qrtO0RIRViAdEN4F/arcgis/rest/services"
 PORTAL_URL = "https://opendata.kosice.sk/"
+CITY_COUNCIL_URL = "https://www.kosice.sk/mesto/samosprava/mestske-zastupitelstvo"
 
 # Official Open Data Kosice FeatureServer tables per electoral term, with the name
 # of the column that holds the councilor's club
@@ -29,6 +34,18 @@ KOSICE_TERM_SERVICES: list[tuple[str, str, str]] = [
 ]
 
 _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
+
+# A ballot declared aloud and written by hand into the note: "p. Zemková - ZA". Capitals tell it
+# from ordinary text such as "podľa návrhu p. Špaka za ...".
+_DECLARED_BALLOT = r"[\s,–-]*\b(ZA|PROTI|ZDRZAL SA)\b"
+
+# Vote reports on the city site, one vote per page
+_PAGE_HEAD_RE = re.compile(
+    r"^Výsledok hlasovania č\.\s*(\d+)\s*-\s*Bod č\.\s*(.*?)\s+-\s+(.*?)\s*"
+    r"^(?:\(Poznámka:\s*(.*?)\)\s*$|\d+\s*$|Za hlasovalo)",
+    re.M | re.S,
+)
+_ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50}
 
 _STATUS_MAP: dict[str, VoteStatus] = {
     "za": "ZA",
@@ -63,6 +80,91 @@ def normalize_ke_status(value: object) -> tuple[VoteStatus | None, str]:
     if not raw:
         return None, ""
     return _STATUS_MAP.get(raw.casefold()), raw
+
+
+def declared_ballot(note: str, surname: str) -> VoteStatus | None:
+    """Return the ballot that the note says a councilor declared by hand."""
+    if not note:
+        return None
+    pattern = rf"\b{re.escape(strip_diacritics(surname).strip())}\b{_DECLARED_BALLOT}"
+    m = re.search(pattern, strip_diacritics(note))
+    return _STATUS_MAP[m[1].casefold()] if m else None
+
+
+def _make_record(full_name: str, surname: str, raw: object, note: str) -> CouncilorVote | None:
+    """The machine record of a ballot, unless the council noted a different one by hand."""
+    status, raw_status = normalize_ke_status(raw)
+    if status is None:
+        return None  # secret ballot
+    declared = declared_ballot(note, surname)
+    if declared and declared != status:
+        status, raw_status = declared, f"{raw_status}, ručne {declared.replace('_', ' ')}"
+    return CouncilorVote(councilor_name=full_name, status=status, raw_status=raw_status)
+
+
+def pdf_page_texts(content: bytes) -> list[str]:
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        return [page.get_text() for page in doc]
+
+
+def parse_kosice_vote_pages(
+    pages: list[str], *, pdf_url: str, session_id: str, jurisdiction_slug: str = "kosice"
+) -> tuple[list[RawVote], list[str]]:
+    """Parse a vote report of the city site: a table with a row per councilor on every page."""
+    votes: list[RawVote] = []
+    warnings: list[str] = []
+    for page_number, text in enumerate(pages, start=1):
+        head = _PAGE_HEAD_RE.search(text)
+        _, found, table = text.partition("Hlasoval(a)")
+        if not head or not found:
+            if text.strip():
+                warnings.append(f"{pdf_url}#page={page_number}: not a vote report")
+            continue
+        number = int(head[1])
+        note = " ".join((head[4] or "").split())
+        records: list[CouncilorVote] = []
+        cells: list[str] = []
+        rows, in_row = 0, False
+        for line in (ln.strip() for ln in table.splitlines()):
+            if line.isdigit() and not cells:
+                # Row number, then the number of the voting card, which absent councilors lack
+                rows += not in_row
+                in_row = True
+            elif line and normalize_ke_status(line)[0] is None:
+                cells.append(line)
+            elif line and cells:
+                name = " ".join(TITLES_RE.sub(" ", cells[0]).split()).strip(" ,.")
+                name = name.split(",")[0].strip()
+                record = _make_record(name, name.split(" ", 1)[-1], line, note)
+                if record:
+                    records.append(record)
+                cells, in_row = [], False
+        if not records or len(records) != rows:
+            warnings.append(f"Vote {number} skipped: read {len(records)} of {rows} rows, {pdf_url}")
+            continue
+        votes.append(
+            RawVote(
+                vote_id=f"{jurisdiction_slug}-{session_id}-{number}-{number}",
+                vote_number=number,
+                title=note or f"Hlasovanie č. {number}",
+                result=None,
+                source_url=f"{pdf_url}#page={page_number}",
+                agenda_item=" ".join(f"Bod {head[2]} {head[3]}".split()),
+                records=records,
+            )
+        )
+    return votes, warnings
+
+
+def _session_number(title: str) -> int | None:
+    """Read "XVIII. (mimoriadne) zasadnutie" as 18; the constituent session has no numeral."""
+    if "ustanovujúce" in title.casefold():
+        return 1
+    m = re.search(r"\b([IVXL]+)\.", title)
+    if not m:
+        return None
+    digits = [_ROMAN[ch] for ch in m[1]]
+    return sum(-d if d < max(digits[i:]) else d for i, d in enumerate(digits))
 
 
 def build_kosice_sessions_for_term(
@@ -126,7 +228,8 @@ def build_kosice_sessions_for_term(
                 ),
             }
             sessions_grouped[session_id] = s_entry
-        elif sdate and (not s_entry["session_date"] or sdate > str(s_entry["session_date"])):
+        elif sdate and (not s_entry["session_date"] or sdate < str(s_entry["session_date"])):
+            # A session continued on another day is listed by the city under its first day.
             s_entry["session_date"] = sdate
 
         vnum_raw = str(row.get("hlasovanie_cislo") or "").strip()
@@ -147,16 +250,8 @@ def build_kosice_sessions_for_term(
         if agenda_item and not v_entry["agenda_item"]:
             v_entry["agenda_item"] = agenda_item
 
-        status, raw_st = normalize_ke_status(row.get("poslanec_hlasoval"))
-        if status is None:
-            continue
-        v_entry["records"].append(
-            CouncilorVote(
-                councilor_name=full_name,
-                status=status,
-                raw_status=raw_st,
-            )
-        )
+        if record := _make_record(full_name, last, row.get("poslanec_hlasoval"), pozn):
+            v_entry["records"].append(record)
 
     assembled: dict[str, tuple[SessionStub, RawSession]] = {}
     for sid, s_entry in sessions_grouped.items():
@@ -211,13 +306,21 @@ def build_kosice_sessions_for_term(
 
 
 class KosiceScraper(BaseScraper):
-    """Scraper for Mestské zastupiteľstvo v Košiciach (Open Data Košice ArcGIS FeatureServer)."""
+    """Scraper for Mestské zastupiteľstvo v Košiciach (Open Data Košice ArcGIS FeatureServer).
+
+    The open data follow a session with a delay of weeks. Until then, the newest sessions are read
+    from the vote reports on the city site.
+    """
+
+    parser_version = 2
 
     def __init__(self, *args, page_size: int = 2000, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.page_size = page_size
         self._sessions_cache: dict[str, RawSession] = {}
         self._councilors_cache: list[CouncilorMeta] = []
+        self._stubs: list[SessionStub] = []
+        self._city_pages: dict[str, list[str]] = {}
 
     def _fetch_all_rows(
         self, client: httpx.Client, service_name: str, club_column: str
@@ -261,16 +364,8 @@ class KosiceScraper(BaseScraper):
         return rows
 
     def _preload_all(self, client: httpx.Client) -> list[SessionStub]:
-        if self._sessions_cache:
-            return [
-                SessionStub(
-                    session_id=s.session_id,
-                    title=s.title,
-                    session_date=s.session_date,
-                    source_url=s.source_url,
-                )
-                for s in self._sessions_cache.values()
-            ]
+        if self._stubs:
+            return self._stubs
 
         stubs: list[SessionStub] = []
         self._councilors_cache.clear()
@@ -290,10 +385,88 @@ class KosiceScraper(BaseScraper):
                 self._sessions_cache[sid] = raw_session
                 stubs.append(stub)
 
-        return sorted(
+        newest_term = KOSICE_TERM_SERVICES[0][0]
+        self._drop_superseded_copies(newest_term)
+        stubs.extend(self._discover_on_city_site(client, newest_term))
+        self._stubs = sorted(
             stubs,
             key=lambda s: (s.session_date or "", s.session_id),
             reverse=True,
+        )
+        return self._stubs
+
+    def _drop_superseded_copies(self, term_id: str) -> None:
+        """Forget a session read from the city site once the open data have it."""
+        for path in self.sessions_dir.glob(f"{term_id}-*.json"):
+            if path.stem in self._sessions_cache:
+                cached = json.loads(path.read_text(encoding="utf-8"))
+                if cached["source_url"] != PORTAL_URL:
+                    path.unlink()
+
+    def _discover_on_city_site(self, client: httpx.Client, term_id: str) -> list[SessionStub]:
+        """List the sessions of a term that are not in the open data yet."""
+        list_url = f"{CITY_COUNCIL_URL}/{term_id}"
+        resp = client.get(list_url)
+        resp.raise_for_status()
+        found: dict[str, SessionStub] = {}
+        listed = 0
+        for row in BeautifulSoup(resp.text, "html.parser").select("tr"):
+            link = next(
+                (a for a in row.select("a[href]") if re.search(r"/zasadnutie/\d+$", a["href"])),
+                None,
+            )
+            title = " ".join(link.get_text().split()) if link else ""
+            number = _session_number(title)
+            if number is None:
+                continue
+            listed += 1
+            session_id = f"{term_id}-z{number}"
+            if session_id in self._sessions_cache:
+                continue
+            url = urljoin(list_url, str(link["href"]))
+            # Newest first, so the first day of a continued session comes last.
+            self._city_pages.setdefault(session_id, []).insert(0, url)
+            found[session_id] = SessionStub(
+                session_id=session_id,
+                title=f"{number}. zasadnutie MsZ Košice — {title}",
+                session_date=parse_ke_date(row.get_text(" ")),
+                source_url=url,
+            )
+        if not listed:
+            logger.warning("[kosice] No sessions listed at %s", list_url)
+        return list(found.values())
+
+    def _fetch_from_city_site(self, client: httpx.Client, stub: SessionStub) -> RawSession:
+        votes: dict[int, RawVote] = {}
+        warnings: list[str] = []
+        for page_url in self._city_pages[stub.session_id]:
+            page = client.get(page_url)
+            page.raise_for_status()
+            links = BeautifulSoup(page.text, "html.parser").select("a[href*='/meeting/vote/']")
+            for pdf_url in dict.fromkeys(str(a["href"]) for a in links):
+                pdf = client.get(pdf_url)
+                pdf.raise_for_status()
+                parsed, pdf_warnings = parse_kosice_vote_pages(
+                    pdf_page_texts(pdf.content),
+                    pdf_url=pdf_url,
+                    session_id=stub.session_id,
+                    jurisdiction_slug=self.jurisdiction.slug,
+                )
+                warnings.extend(pdf_warnings)
+                for vote in parsed:
+                    votes.setdefault(vote.vote_number, vote)
+        term_id, _, number = stub.session_id.rpartition("-z")
+        return RawSession(
+            jurisdiction_slug=self.jurisdiction.slug,
+            session_id=stub.session_id,
+            term_id=term_id,
+            session_number=number,
+            session_date=stub.session_date,
+            title=stub.title,
+            source_url=stub.source_url,
+            fetched_at_utc=datetime.now(UTC).isoformat(),
+            votes=[votes[n] for n in sorted(votes)],
+            warnings=warnings,
         )
 
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
@@ -304,4 +477,6 @@ class KosiceScraper(BaseScraper):
         return self._preload_all(client)
 
     def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
+        if stub.session_id in self._city_pages:
+            return self._fetch_from_city_site(client, stub)
         return self._sessions_cache[stub.session_id]

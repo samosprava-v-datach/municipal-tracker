@@ -14,13 +14,9 @@ import httpx
 import pymupdf
 
 from ..models import CouncilorVote, RawSession, RawVote, VoteStatus
-from ..processing import TITLES_RE, strip_diacritics
+from ..processing import TITLES_RE, name_token_key, strip_diacritics
 from .base import BaseScraper, SessionStub
-from .pdf_voting import (
-    backfill_absent_councilors,
-    is_valid_person_name,
-    parse_slovak_voting_pdfs,
-)
+from .pdf_voting import add_excused_councilors, is_valid_person_name, parse_slovak_voting_pdfs
 from .ttsk import parse_iso_date, parse_session_detail_tree, parse_vote_records
 
 logger = logging.getLogger(__name__)
@@ -43,6 +39,10 @@ _MARK_COLUMNS: tuple[tuple[float, VoteStatus, str], ...] = (
 )
 
 
+# "14. Ing. Juraj Hudáč OP": X is present, a dash absent, OP absent with a written excuse
+_ATTENDANCE_RE = re.compile(r"\d{1,2}\.\s*([^\W\d][^\d]*?)\s+(X|OP|[-–—―_]+)(?=\s+\d{1,2}\.|\s*$)")
+
+
 def _compact(name: str) -> str:
     return re.sub(r"[^a-z]", "", strip_diacritics(TITLES_RE.sub(" ", name)).casefold())
 
@@ -60,8 +60,11 @@ def parse_mark_table_pdf(
     Columns are found by distance from the "Prez." mark, because the 2022 file is a scan whose
     embedded text layer has an unreadable table header. That layer also misreads names, so on
     scanned pages only councilors in `known_names` are accepted.
+
+    The table has a row for everybody who has taken the oath, also for those absent. A substitute
+    sworn in later in the session is missing from the earlier votes and was not absent from them.
     """
-    known = {_compact(name): name for name in known_names}
+    known = {_compact(name): name for name in sorted(known_names)}
     votes: list[RawVote] = []
     warnings: list[str] = []
     title: list[str] = []
@@ -132,15 +135,32 @@ def parse_mark_table_pdf(
                     warnings.append(f"Vote {votes[-1].vote_id}: unclear ballot of {name}")
                     continue
                 votes[-1].records.append(CouncilorVote(name, *ballots[0]))
-    votes = [vote for vote in votes if vote.records]
-    unclear = {vote.vote_id for vote in votes if any(vote.vote_id in w for w in warnings)}
-    return backfill_absent_councilors(votes, skip_vote_ids=unclear), warnings
+    return [vote for vote in votes if vote.records], warnings
+
+
+def parse_absent_councilors(documents: Iterable[bytes]) -> list[CouncilorVote]:
+    """Return councilors whom every attendance list of the session marks as absent.
+
+    A session continued on another day has a list for each day.
+    """
+    absent: dict[str, CouncilorVote] = {}
+    present: set[str] = set()
+    for content in documents:
+        with pymupdf.open(stream=content, filetype="pdf") as doc:
+            text = " ".join(" ".join(page.get_text() for page in doc).split())
+        for name, mark in _ATTENDANCE_RE.findall(text.partition("Legenda")[0]):
+            key = name_token_key(name)
+            if mark == "X":
+                present.add(key)
+            else:
+                absent.setdefault(key, CouncilorVote(name, "NEPRITOMNY", mark))
+    return [record for key, record in absent.items() if key not in present]
 
 
 class PresovScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Prešove (digitalnemesto.sk DmApi)."""
 
-    parser_version = 3
+    parser_version = 5
 
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -237,6 +257,7 @@ class PresovScraper(BaseScraper):
 
         # Voting PDFs in Prílohy rokovania; a session continued on another day has several
         voting_pdf_urls: list[str] = []
+        attendance_urls: list[str] = []
         for top in detail.get("children") or []:
             if not isinstance(top, dict):
                 continue
@@ -248,11 +269,16 @@ class PresovScraper(BaseScraper):
                     aname = str(att.get("name") or "").casefold()
                     if "hlasovan" in aname and aname.endswith(".pdf"):
                         voting_pdf_urls.append(_fix_dm_url(str(att["href"])))
+                    elif aname.startswith("účasť") and aname.endswith(".pdf"):
+                        attendance_urls.append(_fix_dm_url(str(att["href"])))
 
         votes: list[RawVote] = []
         warnings: list[str] = []
+        absences_inferred = not vote_specs
 
         if vote_specs:
+            # The portal groups votes by agenda item, their names are the official vote numbers
+            vote_specs.sort(key=lambda spec: int(str(spec["vote_name"])))
 
             def _load_one(spec: dict[str, object]) -> dict[str, object]:
                 bod_id = quote(str(spec["id_bod"]), safe="")
@@ -267,14 +293,17 @@ class PresovScraper(BaseScraper):
             with ThreadPoolExecutor(max_workers=self.max_vote_workers) as pool:
                 payloads = list(pool.map(_load_one, vote_specs))
 
-            for idx, (spec, vpayload) in enumerate(zip(vote_specs, payloads), start=1):
-                vote_id = f"{self.jurisdiction.slug}-{stub.session_id}-{idx}"
+            for spec, vpayload in zip(vote_specs, payloads):
+                number = int(str(spec["vote_name"]))
+                vote_id = f"{self.jurisdiction.slug}-{stub.session_id}-{number}"
                 records, vwarn = parse_vote_records(vpayload, vote_id=vote_id)
                 warnings.extend(vwarn)
                 if not records:
                     continue
 
-                vtitle = str(spec["note"]) or f"Hlasovanie č. {spec['vote_name']}"
+                note = str(spec["note"])
+                if not note or note == "import z xml":  # left there by the import of the votes
+                    note = str(spec["agenda_item"] or f"Hlasovanie č. {number}")
                 bod_route = quote(str(spec["bod_route"]), safe="")
                 vote_route = quote(str(spec["vote_route"]), safe="")
                 vote_url = (
@@ -284,8 +313,8 @@ class PresovScraper(BaseScraper):
                 votes.append(
                     RawVote(
                         vote_id=vote_id,
-                        vote_number=idx,
-                        title=vtitle,
+                        vote_number=number,
+                        title=note,
                         result=None,
                         source_url=vote_url,
                         agenda_item=(
@@ -318,6 +347,14 @@ class PresovScraper(BaseScraper):
                 )
                 if marked:
                     votes, warnings = marked, mark_warnings
+                    absences_inferred = False
+            if votes and absences_inferred:
+                attendance: list[bytes] = []
+                for url in attendance_urls:
+                    attendance_resp = client.get(url)
+                    attendance_resp.raise_for_status()
+                    attendance.append(attendance_resp.content)
+                votes = add_excused_councilors(votes, parse_absent_councilors(attendance))
 
         m_num = _SESSION_NUM_RE.match(stub.title)
         return RawSession(
@@ -334,5 +371,5 @@ class PresovScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
-            absences_inferred=not vote_specs,
+            absences_inferred=absences_inferred,
         )

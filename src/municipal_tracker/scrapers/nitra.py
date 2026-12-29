@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections.abc import Collection
+from dataclasses import replace
 from datetime import UTC, datetime
 from urllib.parse import urljoin, urlparse
 
@@ -9,7 +12,8 @@ import httpx
 import pymupdf
 from bs4 import BeautifulSoup
 
-from ..models import RawSession
+from ..models import CouncilorVote, RawSession, RawVote
+from ..processing import name_token_key, strip_diacritics
 from .base import BaseScraper, SessionStub
 from .pdf_voting import find_voting_pdf_urls, parse_slovak_voting_pdfs
 from .trnava import infer_municipal_term
@@ -21,9 +25,12 @@ NITRA_TERM_PAGES: list[str] = [
     "https://nitra.sk/mestske-zastupitelstvo-2022-2026-2/",
 ]
 
-_DATE_DASH_RE = re.compile(r"(\d{2})-(\d{2})-(\d{4})")
+_DATE_DASH_RE = re.compile(r"(?<!\d)(\d{1,2})-(\d{1,2})-(\d{4})")
 _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
+_MINUTES_NUM_RE = re.compile(r"\bzo?\s+(\d+)\s*\.?\s+zasadnutia")
+# Printed in the minutes at the start of every day of the session
+_EXCUSED_RE = re.compile(r"Ospravedlnení\s*:(.{0,400}?)Neskorší\s+príchod", re.S)
 
 
 def parse_nitra_term_page(html_text: str) -> list[SessionStub]:
@@ -101,10 +108,69 @@ def parse_printed_dates(pdf_bytes: bytes) -> list[str]:
     ]
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z]+", strip_diacritics(text).casefold())
+
+
+def find_excused(minutes: str, session_number: str, members: Collection[str]) -> list[str] | None:
+    """Return the members excused in the minutes, None if these are not minutes of the session.
+
+    The minutes state surnames only; one shared by two members is not resolved.
+    """
+    heading = _MINUTES_NUM_RE.search(minutes)
+    if not heading or heading[1] != session_number:
+        return None
+    excused = {word for block in _EXCUSED_RE.findall(minutes) for word in _words(block)}
+    by_surname: dict[str, list[str]] = {}
+    for name in members:
+        by_surname.setdefault(_words(name)[-1], []).append(name)
+    return [
+        names[0]
+        for surname, names in sorted(by_surname.items())
+        if surname in excused and len(names) == 1
+    ]
+
+
+def add_excused(votes: list[RawVote], excused: list[str]) -> list[RawVote]:
+    """Record as absent the excused councilors whom no vote names; the others came later."""
+    named = {name_token_key(r.councilor_name) for v in votes for r in v.records}
+    absent = [
+        CouncilorVote(name, "NEPRITOMNY", "Ospravedlnený")
+        for name in excused
+        if name_token_key(name) not in named
+    ]
+    return [replace(v, records=[*v.records, *absent]) for v in votes] if absent else votes
+
+
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
 
-    parser_version = 3
+    parser_version = 5
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._rosters: dict[str, tuple[str, str, dict[str, str]]] = {}
+
+    def _members_before(self, term_id: str, day: str) -> list[str]:
+        """Return who appears in the votes of earlier sessions of the term.
+
+        Only they are known to have taken the oath. Someone excused from the constituent
+        session takes it later, and must not be reported absent until then.
+        """
+        members: dict[str, str] = {}
+        for path in self.sessions_dir.glob("*.json"):
+            if path.name not in self._rosters:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                names = {
+                    name_token_key(r["councilor_name"]): r["councilor_name"]
+                    for v in data["votes"]
+                    for r in v["records"]
+                }
+                self._rosters[path.name] = (data["term_id"], data["session_date"] or "", names)
+            term, session_day, names = self._rosters[path.name]
+            if term == term_id and session_day < day:
+                members.update(names)
+        return list(members.values())
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs_by_id: dict[str, SessionStub] = {}
@@ -120,8 +186,8 @@ class NitraScraper(BaseScraper):
 
         return sorted(
             stubs_by_id.values(),
+            # Oldest first: absences are recorded for those who appear in earlier sessions.
             key=lambda s: (s.session_date or "", s.session_id),
-            reverse=True,
         )
 
     def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
@@ -144,16 +210,31 @@ class NitraScraper(BaseScraper):
                 jurisdiction_slug=self.jurisdiction.slug,
             )
             # The city mistypes years in page titles (19.11.2026 published as 19.11.2022).
-            printed = parse_printed_dates(documents[0][1])
+            # A continued session has a PDF per day, not always listed from the first day.
+            printed = [day for _, content in documents for day in parse_printed_dates(content)]
             if printed and session_date not in printed:
-                warnings.append(f"Page states {session_date}, voting PDF states {printed[0]}")
-                session_date = printed[0]
+                first_day = min(printed)
+                warnings.append(f"Page states {session_date}, voting PDF states {first_day}")
+                session_date = first_day
 
         m_num = _SESSION_NUM_RE.match(stub.title)
+        term_id = infer_municipal_term(session_date)
+        # The constituent session has no number.
+        if votes and minutes_pdf and m_num and session_date:
+            minutes_resp = client.get(minutes_pdf)
+            minutes_resp.raise_for_status()
+            with pymupdf.open(stream=minutes_resp.content, filetype="pdf") as doc:
+                minutes = "\n".join(page.get_text() for page in doc)
+            excused = find_excused(minutes, m_num[1], self._members_before(term_id, session_date))
+            if excused is None:
+                warnings.append(f"{minutes_pdf} are not minutes of session {m_num[1]}")
+            else:
+                votes = add_excused(votes, excused)
+
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,
             session_id=stub.session_id,
-            term_id=infer_municipal_term(session_date),
+            term_id=term_id,
             session_number=m_num.group(1) if m_num else None,
             session_date=session_date,
             title=stub.title,
