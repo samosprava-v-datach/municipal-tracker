@@ -122,6 +122,7 @@ class _Span:
     bold: bool
     x0: float
     x1: float
+    y: float
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,7 @@ def _read_lines(doc: pymupdf.Document, *, visual_order: bool = False) -> list[_L
                     is_bold(sp) or sp["font"] in bold_fonts,
                     sp["bbox"][0],
                     sp["bbox"][2],
+                    sp["bbox"][1],
                 )
                 for sp in spans
             ],
@@ -215,6 +217,21 @@ def _split_unstyled(line: _Line) -> list[_Cell]:
                 cells.append(_Cell(piece, line.page, line.y, x, end))
             x = end
     return cells
+
+
+def _split_unstyled_names(spans: list[_Span]) -> list[_Span]:
+    """Separate a name whose surname is not bold from the next cell in the same span."""
+    parts: list[_Span] = []
+    for sp in spans:
+        if not sp.bold:
+            for m in _TITLE_START_RE.finditer(sp.text):
+                if _name_words(sp.text[: m.start()]) >= 2:
+                    x = sp.x0 + (sp.x1 - sp.x0) * m.start() / len(sp.text)
+                    parts.append(replace(sp, text=sp.text[: m.start()], x1=x))
+                    sp = replace(sp, text=sp.text[m.start() :], x0=x)
+                    break
+        parts.append(sp)
+    return parts
 
 
 def _extract_names(lines: list[_Line]) -> list[str]:
@@ -255,13 +272,13 @@ def _extract_names(lines: list[_Line]) -> list[str]:
         current = above if joins else None
         if current is None and line.spans[0].bold:
             continue
-        for sp in line.spans:
+        for sp in _split_unstyled_names(line.spans):
             if current is None or (current.has_surname and not sp.bold):
-                current = _Cell("", line.page, line.y, sp.x0, sp.x1)
+                current = _Cell("", line.page, sp.y, sp.x0, sp.x1)
                 cells.append(current)
             current.text += sp.text
-            current.has_surname |= sp.bold
-            current.page, current.y = line.page, line.y
+            current.has_surname |= sp.bold or _name_words(sp.text) >= 2
+            current.page, current.y = line.page, sp.y
             current.x0, current.x1 = min(current.x0, sp.x0), max(current.x1, sp.x1)
 
     names = [" ".join(c.text.split()).strip(" ,;:") for c in cells]
@@ -331,11 +348,14 @@ def _parse_vote_block(
             continue
         key = name_token_key(name)
         # The voting system lists some remote councilors as not voting; the stated vote is valid.
+        listed = len(records)
         records = [
             r
             for r in records
             if r.status != "NEHLASOVAL" or name_token_key(r.councilor_name) != key
         ]
+        if "NEHLASOVAL" in totals:
+            totals["NEHLASOVAL"] -= listed - len(records)
         if key not in {name_token_key(r.councilor_name) for r in records}:
             records.append(CouncilorVote(name, status, label))
 
@@ -374,7 +394,11 @@ def _split_votes(lines: list[_Line]) -> list[tuple[str, list[_Line]]]:
     for start, end in zip([0, *starts], [*starts, len(lines)]):
         chunk = lines[start:end]
         listing = next(
-            (i for i, ln in enumerate(chunk) if (m := _TALLY_RE.match(ln.text)) and not m[2]),
+            (
+                i
+                for i, ln in enumerate(chunk)
+                if (m := _TALLY_RE.match(ln.text)) and not m[2] and m[1].casefold() in _SECTIONS
+            ),
             None if start or 0 in starts else 0,
         )
         cut = next(
@@ -473,6 +497,8 @@ def parse_slovak_voting_pdf(
 _TABLE_HEAD_RE = re.compile(
     r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*bod\s*č\.\s*([^-]*?)\s*-\s*(.+)", re.I
 )
+# The time of a ballot, which some reports print in one cell with the degree of the councilor.
+_TABLE_TIME_RE = re.compile(r"\s*\b[A-Z][a-z]{2} \d+; \d{4} [\d:]+$")
 _TABLE_NOISE_RE = re.compile(r"^(?:\d+|osobne|Hlasovanie\s*č\..*|[A-Z][a-z]{2} \d+; .*)$")
 
 
@@ -499,6 +525,7 @@ def parse_vote_table_pdf(
             number, bod, title = int(m[1]), m[2].strip("."), m[3].strip()
             continue
         status = parse_row_status(cells[-1])
+        cells = [_TABLE_TIME_RE.sub("", c) for c in cells]
         name = " ".join(c for c in cells[:-1] if not _TABLE_NOISE_RE.match(c)).strip(" ,;:")
         if status is None or not is_valid_person_name(name):
             if not votes:
@@ -518,7 +545,9 @@ def parse_vote_table_pdf(
                 agenda_item=f"Bod {bod}" if bod else None,
             ),
         )
-        vote.records.append(CouncilorVote(name, status, cells[-1]))
+        record = CouncilorVote(name, status, cells[-1])
+        if record not in vote.records:  # some reports print a councilor twice
+            vote.records.append(record)
     return list(votes.values())
 
 
@@ -556,3 +585,13 @@ def backfill_absent_councilors(
         ]
         enriched.append(replace(v, records=[*v.records, *extra]))
     return enriched
+
+
+def add_excused_councilors(votes: list[RawVote], excused: list[CouncilorVote]) -> list[RawVote]:
+    """Record as absent the excused councilors whom the voting report does not name at all.
+
+    The report lists only those present. Someone named in it came later, so it takes precedence.
+    """
+    named = {name_token_key(r.councilor_name) for v in votes for r in v.records}
+    absent = [r for r in excused if name_token_key(r.councilor_name) not in named]
+    return [replace(v, records=[*v.records, *absent]) for v in votes] if absent else votes

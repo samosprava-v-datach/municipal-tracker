@@ -87,11 +87,40 @@ def _load_councilor_lookup(raw_dir: Path) -> dict[tuple[str, str | None], dict[s
     return lookup
 
 
+def _session_order(session: dict) -> tuple[str, int, str]:
+    number = re.search(r"\d+", session.get("session_number") or "")
+    return (
+        session.get("session_date") or "",
+        int(number.group()) if number else 0,
+        str(session["session_id"]),
+    )
+
+
+def _drop_absences_before_first_ballot(votes: list[dict], newcomers: set[str]) -> None:
+    """Remove derived absences of people who may have taken the oath during the session."""
+    waiting = newcomers & {
+        name_token_key(r["councilor_name"])
+        for v in votes
+        for r in v["records"]
+        if r["status"] != "NEPRITOMNY"
+    }
+    for v in votes:
+        waiting -= {
+            name_token_key(r["councilor_name"]) for r in v["records"] if r["status"] != "NEPRITOMNY"
+        }
+        if not waiting:
+            return
+        v["records"] = [
+            r for r in v["records"] if name_token_key(r["councilor_name"]) not in waiting
+        ]
+
+
 def _add_whole_session_absences(sessions: list[dict]) -> None:
     """Record councilors who missed an entire session, for sources that list only those present.
 
     Within a term, a councilor counts as a member from the first to the last session they appear
     in, so people who joined or left mid-term are not reported absent outside their mandate.
+    Who joined during a session is not reported absent before their first ballot in it.
     """
     by_term: dict[object, list[dict]] = {}
     for s in sessions:
@@ -99,7 +128,7 @@ def _add_whole_session_absences(sessions: list[dict]) -> None:
             by_term.setdefault(s.get("term_id"), []).append(s)
 
     for term_sessions in by_term.values():
-        term_sessions.sort(key=lambda s: (s.get("session_date") or "", str(s["session_id"])))
+        term_sessions.sort(key=_session_order)
         rosters = [
             {
                 name_token_key(r["councilor_name"]): r["councilor_name"]
@@ -119,6 +148,9 @@ def _add_whole_session_absences(sessions: list[dict]) -> None:
         for i, (s, roster) in enumerate(zip(term_sessions, rosters)):
             if not s.get("absences_inferred"):
                 continue
+            if i:
+                newcomers = {key for key in roster if first[key] == i}
+                _drop_absences_before_first_ballot(s["votes"], newcomers)
             absent = [
                 {"councilor_name": name, "status": "NEPRITOMNY", "raw_status": "Neprítomný"}
                 for key, name in sorted(names.items())
