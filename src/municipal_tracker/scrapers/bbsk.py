@@ -230,6 +230,13 @@ _SHOW_OF_HANDS_RE = re.compile(
     r"HLASOVANIE Č\.:\s*\.*\s*(\d+)[\s.]*K bodu programu:\s*(.+?)\s*POČET PRÍTOMNÝCH:\s*(\d+)"
     r"\s*ZA HLASOVALO:\s*(\d+)\s*PROTI HLASOVALO:\s*(\d+)\s*ZDRŽALO SA:\s*(\d+)"
 )
+# A session may have all its votes by show of hands in one document instead.
+_VOTE_LIST_RE = re.compile(
+    r"Hlasovanie č\.\s*(\d+)\s*[-–]\s*(.+?)\s*Prítomných:\s*(\d+)\s*Za:?\s*(\d+)"
+    r"\s*Proti:?\s*(\d+)\s*Zdržalo sa:?\s*(\d+)"
+)
+_VOTE_FILE_RE = re.compile(r"(hlasovanie-)\d+\.pdf$", re.I)
+_VOTE_LABEL_RE = re.compile(r"hlasovania\s+č\.\s*(\d+)", re.I)
 # "27 / Mgr. Elena Kaliská / O" on three lines: present, excused or unexcused
 _ATTENDANCE_ROW_RE = re.compile(r"^(\d+)\s*\n(.+?)\s*\n([PON])\s*$", re.M)
 
@@ -243,6 +250,10 @@ def is_bbsk_show_of_hands(pdf_bytes: bytes) -> bool:
     return "HLASOVANIE ZDVIHNUTÍM RUKY" in _pdf_text(pdf_bytes)
 
 
+def is_bbsk_vote_list(pdf_bytes: bytes) -> bool:
+    return "ZOZNAMHLASOVANÍ" in "".join(_pdf_text(pdf_bytes).split())
+
+
 def parse_bbsk_attendance_pdf(pdf_bytes: bytes) -> dict[str, bool]:
     """Return who was present at a session, or nothing when a row of the list was not read."""
     rows = _ATTENDANCE_ROW_RE.findall(_pdf_text(pdf_bytes))
@@ -254,14 +265,35 @@ def parse_bbsk_attendance_pdf(pdf_bytes: bytes) -> dict[str, bool]:
 def parse_bbsk_show_of_hands_pdf(
     pdf_bytes: bytes, attendance: dict[str, bool], *, vote_id: str, source_url: str
 ) -> tuple[RawVote | None, list[str]]:
-    """Parse a vote by show of hands, which states only totals.
+    """Parse a vote by show of hands, which states only totals."""
+    m = _SHOW_OF_HANDS_RE.search(" ".join(_pdf_text(pdf_bytes).split()))
+    if not m:
+        return None, [f"Vote {vote_id}: show of hands was not recognized"]
+    return _show_of_hands_vote(m, attendance, vote_id=vote_id, source_url=source_url)
+
+
+def parse_bbsk_vote_list_pdf(
+    pdf_bytes: bytes, attendance: dict[str, bool], *, vote_id: str, source_url: str
+) -> tuple[list[RawVote], list[str]]:
+    """Parse a list of all votes of a session taken by show of hands."""
+    matches = list(_VOTE_LIST_RE.finditer(" ".join(_pdf_text(pdf_bytes).split())))
+    if not matches:
+        return [], [f"Vote {vote_id}: list of votes was not recognized"]
+    parsed = [
+        _show_of_hands_vote(m, attendance, vote_id=f"{vote_id}-{m[1]}", source_url=source_url)
+        for m in matches
+    ]
+    return [vote for vote, _ in parsed if vote], [w for _, warnings in parsed for w in warnings]
+
+
+def _show_of_hands_vote(
+    m: re.Match[str], attendance: dict[str, bool], *, vote_id: str, source_url: str
+) -> tuple[RawVote | None, list[str]]:
+    """Build a vote from its number, title and the present, for, against and abstained totals.
 
     Ballots of councilors are known only if everybody on the attendance list was in the room and
     voted for. Any other result is reported and left out.
     """
-    m = _SHOW_OF_HANDS_RE.search(" ".join(_pdf_text(pdf_bytes).split()))
-    if not m:
-        return None, [f"Vote {vote_id}: show of hands was not recognized"]
     present, za, proti, zdrzalo = (int(m[i]) for i in range(3, 7))
     if (za, proti, zdrzalo) != (present, 0, 0) or present != sum(attendance.values()):
         return None, [
@@ -290,9 +322,9 @@ def parse_bbsk_show_of_hands_pdf(
 class BbskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Banskobystrického samosprávneho kraja (bbsk.sk)."""
 
-    parser_version = 3
+    parser_version = 4
 
-    def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
+    def __init__(self, *args, max_vote_workers: int = 4, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)
         self.max_vote_workers = max_vote_workers
         self._session_meta: dict[str, dict[str, str]] = {}
@@ -357,6 +389,7 @@ class BbskScraper(BaseScraper):
         seen_pdfs: set[str] = set()
         minutes_url: str | None = None
         attendance_url: str | None = None
+        listed_numbers: set[int] = set()
 
         for a in soup.find_all("a", href=True):
             href = str(a["href"]).strip()
@@ -364,7 +397,9 @@ class BbskScraper(BaseScraper):
             if not low.endswith(".pdf"):
                 continue
             full_u = urljoin(BBSK_HOST, href)
-            if "hlasovanie" in low:
+            if "hlasovani" in low:
+                if label := _VOTE_LABEL_RE.search(a.get_text()):
+                    listed_numbers.add(int(label[1]))
                 if full_u not in seen_pdfs:
                     seen_pdfs.add(full_u)
                     vote_pdf_urls.append(full_u)
@@ -388,16 +423,25 @@ class BbskScraper(BaseScraper):
         votes: list[RawVote] = []
         warnings: list[str] = []
         attendance: dict[str, bool] | None = None
+        vote_id_prefix = f"{self.jurisdiction.slug}-{stub.session_id}"
         for idx, (vurl, content, err) in enumerate(downloaded, start=1):
-            vid = f"{self.jurisdiction.slug}-{stub.session_id}-{idx}"
+            vid = f"{vote_id_prefix}-{idx}"
             if err or not content:
                 warnings.append(f"Vote {vid}: download failed ({err})")
                 continue
             try:
-                if is_bbsk_show_of_hands(content):
+                is_list = is_bbsk_vote_list(content)
+                if is_list or is_bbsk_show_of_hands(content):
                     if attendance is None:
                         listing = _download_pdf(attendance_url)[1] if attendance_url else None
                         attendance = parse_bbsk_attendance_pdf(listing) if listing else {}
+                    if is_list:
+                        listed, vwarn = parse_bbsk_vote_list_pdf(
+                            content, attendance, vote_id=vid, source_url=vurl
+                        )
+                        votes.extend(listed)
+                        warnings.extend(vwarn)
+                        continue
                     rv, vwarn = parse_bbsk_show_of_hands_pdf(
                         content, attendance, vote_id=vid, source_url=vurl
                     )
@@ -413,6 +457,35 @@ class BbskScraper(BaseScraper):
                     votes.append(rv)
             except Exception as exc:
                 warnings.append(f"Vote {vid}: parse error ({exc})")
+
+        # The link of a listed vote may be broken or lead to another vote, although its document is
+        # published. Files are named by vote number, so it can be found by its name. A number that
+        # the page does not list is only reported: the council may have left out an invalid vote.
+        sibling_url = next((v.source_url for v in votes if _VOTE_FILE_RE.search(v.source_url)), "")
+        if sibling_url:
+            numbers = {v.vote_number for v in votes}
+            for number in sorted((listed_numbers | set(range(1, max(numbers)))) - numbers):
+                if number not in listed_numbers:
+                    warnings.append(f"{stub.source_url}: vote {number} is not listed")
+                    continue
+                vote = None
+                for name in dict.fromkeys((str(number), f"{number:02d}")):
+                    vurl = _VOTE_FILE_RE.sub(rf"\g<1>{name}.pdf", sibling_url)
+                    content = _download_pdf(vurl)[1]
+                    if content:
+                        # Number 0 stays if the document does not print any
+                        vote, _ = parse_bbsk_vote_pdf(
+                            content,
+                            vote_id=f"{vote_id_prefix}-unlinked-{number}",
+                            vote_number=0,
+                            source_url=vurl,
+                        )
+                        break
+                if vote and vote.vote_number == number:
+                    votes.append(vote)
+                else:
+                    warnings.append(f"{stub.source_url}: vote {number} has no valid document")
+            votes.sort(key=lambda v: v.vote_number)
 
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,

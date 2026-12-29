@@ -20,10 +20,13 @@ KSK_HOST = "https://dz2fe.vucke.sk"
 KSK_INDEX_URL = f"{KSK_HOST}/Home/Zasadnutia"
 
 _DATE_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
+# The header above the table, top to bottom: title, optional note, session and date. Title and
+# note may wrap.
 _VOTE_HEAD_RE = re.compile(
-    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*Bod\s*č\.\s*([^\-\n]+?)\s*-\s*"
-    r"(.+?)\s*(?:\(\s*Poznámka|Zasadnutie\s*č\.|Riadok|$)",
-    re.I | re.S,
+    r"Výsledok hlasovania\s*č\.\s*(\d+)\s*-\s*Bod\s*č\.\s*([^\-\n]+?)\s*-[\s-]*"
+    r"(.+?)\s*(?:\(\s*Poznámka:\s*(.+?)\s*)?"
+    r"(?:Zasadnutie\s*č\.\s*\d{6}|^(?-i:Dňa):?\s*\d{1,2}\.\d|^Riadok$|\Z)",
+    re.I | re.S | re.M,
 )
 
 # Reports from 2022-2026 embed Arial without a Unicode map, so text extraction returns glyph
@@ -49,6 +52,7 @@ _VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "nehlasoval": ("NEHLASOVAL", "Nehlasoval"),
     "neprítomný": ("NEPRITOMNY", "Neprítomný"),
     "nepritomny": ("NEPRITOMNY", "Neprítomný"),
+    "ospravedlnený": ("NEPRITOMNY", "Ospravedlnený"),
 }
 
 
@@ -134,12 +138,16 @@ def parse_ksk_vote_pdf(
         bod = " ".join(m_head.group(2).split()).rstrip(".")
         agenda_item = f"Bod {bod}" if bod else None
         title = " ".join(m_head.group(3).split())
+        # Votes on one agenda item differ only by the note
+        if note := " ".join((m_head.group(4) or "").split()).removesuffix(")").strip():
+            title = f"{title} — {note}"
     else:
         agenda_item = None
         title = f"Hlasovanie č. {vote_number}"
 
     # Extract rows by grouping spans on the same visual line (y coordinate)
     records: list[CouncilorVote] = []
+    warnings: list[str] = []
     seen_names: set[str] = set()
     for spans in pages:
         # Find header row ("Titul Meno Priezvisko", "Strana", "Hlasoval(a)")
@@ -172,6 +180,7 @@ def parse_ksk_vote_pdf(
                 continue
             status, raw_label = normalize_ksk_vote(texts[-1])
             if status is None:
+                warnings.append(f"Vote {vote_id}: unknown vote in row {' | '.join(texts)}")
                 continue
             # Use column x-boundaries when header was found, else join all middle non-digit spans
             if name_min_x > 0 and strana_x < 9999.0:
@@ -190,7 +199,7 @@ def parse_ksk_vote_pdf(
             records.append(CouncilorVote(councilor_name=name, status=status, raw_status=raw_label))
 
     if not records:
-        return None, [f"Vote {vote_id}: 0 parsed records"]
+        return None, [*warnings, f"Vote {vote_id}: 0 parsed records"]
 
     return (
         RawVote(
@@ -203,14 +212,14 @@ def parse_ksk_vote_pdf(
             material_url=None,
             records=records,
         ),
-        [],
+        warnings,
     )
 
 
 class KskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Košického samosprávneho kraja (dz2fe.vucke.sk)."""
 
-    parser_version = 2
+    parser_version = 4
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=60.0, **kwargs)

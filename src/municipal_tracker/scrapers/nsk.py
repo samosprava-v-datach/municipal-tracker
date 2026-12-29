@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Collection
+from dataclasses import replace
 from datetime import UTC, datetime
 from urllib.parse import urljoin
 
@@ -10,6 +12,7 @@ import pymupdf
 from bs4 import BeautifulSoup
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
+from ..processing import TITLES_RE, name_token_key
 from .base import BaseScraper, SessionStub
 from .pdf_voting import backfill_absent_councilors, is_valid_person_name
 
@@ -31,7 +34,16 @@ _SK_MONTHS = {
     )
 }
 
-_VOTE_START_RE = re.compile(r"Hlasovanie\s*č\.\s*(\d+)\b", re.I)
+# The PDFs misspell the word: "Hlasoveie č. 15", "Hlasoavanie č. 5", "Hlasovanieč č. 27"
+_VOTE_START_RE = re.compile(r"Hlas\w+\s*č\.\s*(\d+)\b", re.I)
+_SEATS_RE = re.compile(r"Počet osôb\s*(\d+)", re.I)
+_ATTENDANCE_RE = re.compile(r"(?:(.*)\s)?(?:([PON])(\s*-\s*nastúpenie.*)?|zánik mandátu)", re.I)
+
+# The voting software misspells a name that the attendance lists and the portal write correctly
+_SURNAME_TYPOS = {
+    "Aschengeschvanter": "Aschengeschvantner",
+    "As.chengeschvanter": "Aschengeschvantner",
+}
 
 _SECTION_HEADERS: dict[str, tuple[VoteStatus, str]] = {
     "hlasy za:": ("ZA", "Za"),
@@ -72,9 +84,82 @@ def _clean_nsk_councilor_entry(raw_entry: str) -> tuple[str | None, str | None]:
     s = re.sub(r"\([^)]*$", "", s).strip(" ,;:")
     # Strip trailing titles after comma for validation, keep clean name without titles
     name_base = s.split(",", 1)[0].strip()
+    surname, _, first_name = name_base.partition(" ")
+    name_base = f"{_SURNAME_TYPOS.get(surname, surname)} {first_name}"
     if not is_valid_person_name(name_base):
         return None, club
     return name_base, club
+
+
+def parse_nsk_attendance(pdf_bytes: bytes) -> tuple[list[str], list[str]]:
+    """Return who missed the session, and the replacements who took a seat during it.
+
+    The names are written as in the voting PDFs, surname first.
+    """
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        lines = [" ".join(ln.split()) for page in doc for ln in page.get_text("text").splitlines()]
+    absent: list[str] = []
+    replacements: list[str] = []
+    entry: list[str] = []
+    for line in filter(None, lines):
+        if "ZNSK" in line or any(ch.isdigit() for ch in line):
+            entry = []  # the table heading ends with the number and date of the session
+            continue
+        m = _ATTENDANCE_RE.fullmatch(line)
+        if not m:
+            entry.append(line)
+            continue
+        full_name = " ".join([*entry, m[1] or ""]).split(",", 1)[0]
+        entry = []
+        first_name, _, surname = " ".join(TITLES_RE.sub(" ", full_name).split()).partition(" ")
+        name = f"{surname} {first_name}"
+        if not is_valid_person_name(name):
+            continue
+        if m[3]:
+            replacements.append(name)
+        elif m[2] in ("O", "N"):
+            absent.append(name)
+    return absent, replacements
+
+
+def _add_absences(
+    votes: list[RawVote],
+    seats: list[int | None],
+    absent: Collection[str],
+    replacements: Collection[str],
+) -> list[RawVote]:
+    """Record absent councilors, except in the votes held before they took their seat."""
+    if not votes:
+        return votes
+    first_vote: dict[str, int] = {}
+    for i, v in enumerate(votes):
+        for r in v.records:
+            first_vote.setdefault(name_token_key(r.councilor_name), i)
+    whole_session = [
+        CouncilorVote(councilor_name=name, status="NEPRITOMNY", raw_status="Neprítomný")
+        for name in absent
+        if name_token_key(name) not in first_vote
+    ]
+    head = replace(votes[0], records=[*votes[0].records, *whole_session])
+    votes = backfill_absent_councilors([head, *votes[1:]])
+
+    replacement_keys = {name_token_key(name) for name in replacements}
+    for i in range(1, len(votes)):
+        before, now = seats[i - 1], seats[i]
+        if not before or not now or now <= before:
+            continue
+        # The number of seats grew, so new councilors took the oath just before this vote
+        joined = {key for key, first in first_vote.items() if first == i}
+        if len(joined) > now - before:  # others only came late
+            joined &= replacement_keys
+        if len(joined) != now - before:
+            continue
+        for j in range(i):
+            records = [
+                r for r in votes[j].records if name_token_key(r.councilor_name) not in joined
+            ]
+            votes[j] = replace(votes[j], records=records)
+    return votes
 
 
 def parse_nsk_voting_pdf(
@@ -83,6 +168,8 @@ def parse_nsk_voting_pdf(
     session_id: str,
     voting_pdf_url: str,
     jurisdiction_slug: str = "nsk",
+    absent: Collection[str] = (),
+    replacements: Collection[str] = (),
 ) -> tuple[list[RawVote], dict[str, str], str | None, list[str]]:
     """Parse NSK multi-page voting PDF into RawVotes + discovered clubs + session date."""
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
@@ -116,6 +203,7 @@ def parse_nsk_voting_pdf(
         vote_blocks.append((cur_vnum, cur_page, "\n".join(cur_lines)))
 
     votes: list[RawVote] = []
+    seats: list[int | None] = []
     clubs: dict[str, str] = {}
     warnings: list[str] = []
 
@@ -135,7 +223,7 @@ def parse_nsk_voting_pdf(
         result: str | None = None
         if "návrh bol schválený" in low_block:
             result = "PRIJATE"
-        elif "návrh nebol schválený" in low_block:
+        elif "návrh bol zamietnutý" in low_block:
             result = "NEPRIJATE"
 
         # Parse vote sections; entries may wrap onto the next line when "(CLUB)" wraps
@@ -205,6 +293,8 @@ def parse_nsk_voting_pdf(
             warnings.append(f"Vote {vote_id} had 0 parsed records")
             continue
 
+        m_seats = _SEATS_RE.search(block_text)
+        seats.append(int(m_seats[1]) if m_seats else None)
         votes.append(
             RawVote(
                 vote_id=vote_id,
@@ -218,14 +308,35 @@ def parse_nsk_voting_pdf(
             )
         )
 
-    votes = backfill_absent_councilors(votes)
+    votes = _add_absences(votes, seats, absent, replacements)
     return votes, clubs, session_date, warnings
+
+
+def _get_attachment(client: httpx.Client, page_url: str) -> tuple[str | None, bytes]:
+    """Return the address and content of the document attached to a page of the portal."""
+    resp = client.get(page_url)
+    resp.raise_for_status()
+    pdf_url: str | None = None
+    for a in BeautifulSoup(resp.text, "html.parser").find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if "/files/showfile/" in href.casefold():
+            # Pick the attachment inside main content ("Príloha")
+            txt = a.get_text(" ", strip=True).casefold()
+            if "príloha" in txt or "priloha" in txt or "hlasovan" in txt or pdf_url is None:
+                pdf_url = urljoin(NSK_HOST, href)
+                if "príloha" in txt or "priloha" in txt:
+                    break
+    if not pdf_url:
+        return None, b""
+    pdf_resp = client.get(pdf_url)
+    pdf_resp.raise_for_status()
+    return pdf_url, pdf_resp.content
 
 
 class NskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Nitrianskeho samosprávneho kraja (unsk.sk)."""
 
-    parser_version = 3
+    parser_version = 5
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)
@@ -242,25 +353,28 @@ class NskScraper(BaseScraper):
             if resp.status_code != 200:
                 continue
             soup = BeautifulSoup(resp.text, "html.parser")
+            attendance_urls: dict[str, str] = {}
+            term_sessions: list[str] = []
             for a in soup.find_all("a", href=True):
                 txt = " ".join(a.get_text(" ", strip=True).split())
                 href = str(a["href"]).strip()
-                if not txt.casefold().startswith(("hlasovania", "hlasovanie")):
-                    continue
                 m_oid = re.search(r"/Zobraz/Obsah/(\d+)", href, re.I)
                 if not m_oid:
+                    continue
+                full_url = urljoin(NSK_HOST, href)
+                m_num = re.search(r"\d+", txt)
+                snum = m_num.group() if m_num else ""
+                if txt.casefold().startswith("dochádzka"):
+                    attendance_urls[snum] = full_url
+                    continue
+                if not txt.casefold().startswith(("hlasovania", "hlasovanie")):
                     continue
                 oid = m_oid.group(1)
                 if oid in seen:
                     continue
                 seen.add(oid)
-                full_url = urljoin(NSK_HOST, href)
-                m_num = re.search(r"\d+", txt)
-                snum = m_num.group() if m_num else None
-                self._session_meta[oid] = {
-                    "term_id": term_id,
-                    "session_number": snum or "",
-                }
+                term_sessions.append(oid)
+                self._session_meta[oid] = {"term_id": term_id, "session_number": snum}
                 stubs.append(
                     SessionStub(
                         session_id=oid,
@@ -269,6 +383,9 @@ class NskScraper(BaseScraper):
                         source_url=full_url,
                     )
                 )
+            for oid in term_sessions:
+                meta = self._session_meta[oid]
+                meta["attendance_url"] = attendance_urls.get(meta["session_number"], "")
 
         return stubs
 
@@ -277,34 +394,27 @@ class NskScraper(BaseScraper):
         term_id = meta.get("term_id") or "2022-2026"
         snum = meta.get("session_number") or None
 
-        resp = client.get(stub.source_url)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-
-        pdf_url: str | None = None
-        for a in soup.find_all("a", href=True):
-            href = str(a["href"]).strip()
-            if "/files/showfile/" in href.casefold():
-                # Pick the attachment inside main content ("Príloha")
-                txt = a.get_text(" ", strip=True).casefold()
-                if "príloha" in txt or "priloha" in txt or "hlasovan" in txt or pdf_url is None:
-                    pdf_url = urljoin(NSK_HOST, href)
-                    if "príloha" in txt or "priloha" in txt:
-                        break
+        absent: list[str] = []
+        replacements: list[str] = []
+        if attendance_url := meta.get("attendance_url"):
+            _, attendance_pdf = _get_attachment(client, attendance_url)
+            if attendance_pdf[:4] == b"%PDF":
+                absent, replacements = parse_nsk_attendance(attendance_pdf)
 
         votes: list[RawVote] = []
         warnings: list[str] = []
         sdate = stub.session_date
 
+        pdf_url, voting_pdf = _get_attachment(client, stub.source_url)
         if pdf_url:
-            pdf_resp = client.get(pdf_url)
-            pdf_resp.raise_for_status()
-            if pdf_resp.content[:4] == b"%PDF":
+            if voting_pdf[:4] == b"%PDF":
                 votes, clubs, pdf_date, warnings = parse_nsk_voting_pdf(
-                    pdf_resp.content,
+                    voting_pdf,
                     session_id=stub.session_id,
                     voting_pdf_url=pdf_url,
                     jurisdiction_slug=self.jurisdiction.slug,
+                    absent=absent,
+                    replacements=replacements,
                 )
                 if not sdate and pdf_date:
                     sdate = pdf_date
@@ -329,7 +439,7 @@ class NskScraper(BaseScraper):
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
             warnings=warnings,
-            absences_inferred=True,
+            absences_inferred=not absent,
         )
 
     def collect(
