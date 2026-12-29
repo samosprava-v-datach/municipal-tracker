@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import httpx
+
+from municipal_tracker.registry import get_jurisdiction
+from municipal_tracker.scrapers.base import SessionStub
 from municipal_tracker.scrapers.bratislava import (
+    BratislavaScraper,
     parse_ba_date,
     parse_councilor_profile,
     parse_listing_page,
@@ -114,3 +119,75 @@ def test_parse_votes_page_and_councilor_profile() -> None:
     assert meta is not None
     assert meta.full_name == "Mgr. Antalová Plavuchová Lenka"
     assert meta.group == "Team Bratislava, PS, SaS, Demokrati"
+
+
+def _listing(*dates: str) -> str:
+    rows = "".join(
+        f'<tr><td><a href="/msz-zasadnutie-{d}/">x</a></td><td>{i}</td></tr>'
+        for i, d in enumerate(dates, 1)
+    )
+    return f"<table>{rows}</table>"
+
+
+def test_discover_sessions_reads_every_page_of_a_term(tmp_path) -> None:
+    pages = {
+        ("297313", "0"): _listing("17092026", "27062024"),
+        ("297313", "1"): _listing("23052024", "15112022"),
+        ("212569", "0"): _listing("29092022"),
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        key = (params["volObd"], params.get("page", "0"))
+        return httpx.Response(200, text=pages.get(key, "<table></table>"))
+
+    scraper = BratislavaScraper(get_jurisdiction("bratislava"), tmp_path)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        stubs = scraper.discover_sessions(client)
+
+    assert [s.session_date for s in stubs] == [
+        "2026-09-17",
+        "2024-06-27",
+        "2024-05-23",
+        "2022-11-15",
+        "2022-09-29",
+    ]
+    assert scraper._session_meta[stubs[3].session_id]["term_id"] == "2022-2026"
+
+
+def test_discover_sessions_stops_when_the_portal_repeats_a_page(tmp_path) -> None:
+    same = httpx.MockTransport(lambda _: httpx.Response(200, text=_listing("17092026")))
+    scraper = BratislavaScraper(get_jurisdiction("bratislava"), tmp_path)
+    with httpx.Client(transport=same) as client:
+        stubs = scraper.discover_sessions(client)
+    assert len(stubs) == 1
+
+
+def test_fetch_session_reads_every_page_of_votes(tmp_path) -> None:
+    session = "https://zastupitelstvo.bratislava.sk/msz-zasadnutie-27022020/"
+
+    def votes_page(number: int, *pager: int) -> str:
+        links = "".join(f'<a href="{session}?page={p}">{p + 1}</a>' for p in pager)
+        return f"""
+        <div class="panel panel-window hlasovania">
+          <div class="panel-heading" id="hlasovanie-{number}">Hlasovanie číslo {number}</div>
+          <div class="hlasovanie-za"><ul class="poslanci"><li>Ján Hrčka</li></ul></div>
+        </div><div class="pagination">{links}</div>"""
+
+    # The first page has no number, the second one is page=1. Its pager may hide the last page.
+    pages = {"1": votes_page(2, 2), "2": votes_page(3, 1)}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if "page" in params:
+            return httpx.Response(200, text=pages[params["page"]])
+        if "rokovanie_tab_1" in params:
+            return httpx.Response(200, text=votes_page(1, 1))
+        return httpx.Response(200, text=f'<a href="{session}?rokovanie_tab_1=2">Hlasovania</a>')
+
+    scraper = BratislavaScraper(get_jurisdiction("bratislava"), tmp_path)
+    stub = SessionStub(session_id="s", title="", session_date="2020-02-27", source_url=session)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        raw = scraper.fetch_session(client, stub)
+
+    assert [v.vote_number for v in raw.votes] == [1, 2, 3]
