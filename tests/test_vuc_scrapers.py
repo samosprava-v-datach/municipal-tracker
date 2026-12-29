@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import httpx
+
 from municipal_tracker.registry import JURISDICTIONS, all_jurisdictions
 from municipal_tracker.scrapers import SCRAPER_CLASSES
 from municipal_tracker.scrapers.bbsk import (
@@ -12,7 +14,11 @@ from municipal_tracker.scrapers.ksk import (
     normalize_ksk_vote,
     parse_ksk_date,
 )
-from municipal_tracker.scrapers.nsk import _clean_nsk_councilor_entry, parse_nsk_date
+from municipal_tracker.scrapers.nsk import (
+    NskScraper,
+    _clean_nsk_councilor_entry,
+    parse_nsk_date,
+)
 from municipal_tracker.scrapers.psk import (
     infer_psk_term,
     normalize_psk_club,
@@ -156,6 +162,9 @@ def test_ksk_nsk_tsk_helpers() -> None:
     assert decode_arial_glyphs("ýLåPiU\x03") == "Čižmár "
 
     assert parse_nsk_date("dňa 27. augusta 2026") == "2026-08-27"
+    # Misspelled in the voting PDF of the 16th session
+    assert parse_nsk_date("dňa 09. decemra 2024 o 9,00 hod.") == "2024-12-09"
+    assert parse_nsk_date("bod 3. materiál 2024") is None
     name, club = _clean_nsk_councilor_entry("Agócs Kőrösi Ildikó, Mgr. (SZÖVETSÉG - ALIANCIA)")
     assert name == "Agócs Kőrösi Ildikó"
     assert club == "SZÖVETSÉG - ALIANCIA"
@@ -167,3 +176,21 @@ def test_ksk_nsk_tsk_helpers() -> None:
     assert parse_tsk_date("hlasovanie-poslancov-ztsk_07-09-2026.pdf") == "2026-09-07"
     assert infer_tsk_term("2026-12-18") == "2026-2030"
     assert infer_tsk_term("2026-09-07") == "2022-2026"
+
+
+def test_nsk_discovers_sessions_with_differently_written_titles(tmp_path) -> None:
+    titles = {
+        "54658": "Hlasovania 19. riadneho zasadnutia Zastupiteľstva NSK",
+        "54534": "Hlasovanie 18. riadneho zasadnutia Zastupiteľstva NSK",
+        "53430": "Hlasovania 4 riadneho zasadnutia Zastupiteľstva NSK",
+        "52969": "Hlasovania z ustanovujúceho zasadnutia Zastupiteľstva NSK",
+        "54526": "Dochádzka 18. riadneho zasadnutia Zastupiteľstva NSK",
+    }
+    page = "".join(f'<a href="/Zobraz/Obsah/{oid}">{t}</a>' for oid, t in titles.items())
+    portal = httpx.MockTransport(lambda _: httpx.Response(200, text=page))
+    scraper = NskScraper(JURISDICTIONS["nsk"], tmp_path)
+    with httpx.Client(transport=portal) as client:
+        stubs = scraper.discover_sessions(client)
+
+    numbers = {s.session_id: scraper._session_meta[s.session_id]["session_number"] for s in stubs}
+    assert numbers == {"54658": "19", "54534": "18", "53430": "4", "52969": ""}
