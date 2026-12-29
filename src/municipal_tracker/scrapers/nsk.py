@@ -22,23 +22,13 @@ NSK_TERM_PAGES: tuple[tuple[str, str], ...] = (
 )
 
 _DATE_DMY_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
-_DATE_SK_MONTH_RE = re.compile(
-    r"(\d{1,2})\.\s*(januára|februára|marca|apríla|mája|júna|júla|augusta|septembra|októbra|novembra|decembra)\s*(\d{4})",
-    re.I,
-)
+_DATE_SK_MONTH_RE = re.compile(r"(\d{1,2})\.\s*([^\W\d_]+)\s*(\d{4})")
+# Told apart by three letters, because the PDFs misspell the rest ("decemra").
 _SK_MONTHS = {
-    "januára": 1,
-    "februára": 2,
-    "marca": 3,
-    "apríla": 4,
-    "mája": 5,
-    "júna": 6,
-    "júla": 7,
-    "augusta": 8,
-    "septembra": 9,
-    "októbra": 10,
-    "novembra": 11,
-    "decembra": 12,
+    m: i
+    for i, m in enumerate(
+        ("jan", "feb", "mar", "apr", "máj", "jún", "júl", "aug", "sep", "okt", "nov", "dec"), 1
+    )
 }
 
 _VOTE_START_RE = re.compile(r"Hlasovanie\s*č\.\s*(\d+)\b", re.I)
@@ -63,12 +53,9 @@ def parse_nsk_date(text: str) -> str | None:
     if m:
         d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
         return f"{y:04d}-{mo:02d}-{d:02d}"
-    m2 = _DATE_SK_MONTH_RE.search(text)
-    if m2:
-        d = int(m2.group(1))
-        mo = _SK_MONTHS[m2.group(2).casefold()]
-        y = int(m2.group(3))
-        return f"{y:04d}-{mo:02d}-{d:02d}"
+    for day, month, year in _DATE_SK_MONTH_RE.findall(text):
+        if mo := _SK_MONTHS.get(month.casefold()[:3]):
+            return f"{int(year):04d}-{mo:02d}-{int(day):02d}"
     return None
 
 
@@ -238,7 +225,7 @@ def parse_nsk_voting_pdf(
 class NskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Nitrianskeho samosprávneho kraja (unsk.sk)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)
@@ -258,7 +245,7 @@ class NskScraper(BaseScraper):
             for a in soup.find_all("a", href=True):
                 txt = " ".join(a.get_text(" ", strip=True).split())
                 href = str(a["href"]).strip()
-                if not txt.casefold().startswith("hlasovania"):
+                if not txt.casefold().startswith(("hlasovania", "hlasovanie")):
                     continue
                 m_oid = re.search(r"/Zobraz/Obsah/(\d+)", href, re.I)
                 if not m_oid:
@@ -268,8 +255,8 @@ class NskScraper(BaseScraper):
                     continue
                 seen.add(oid)
                 full_url = urljoin(NSK_HOST, href)
-                m_num = re.search(r"(\d+)\.", txt)
-                snum = m_num.group(1) if m_num else None
+                m_num = re.search(r"\d+", txt)
+                snum = m_num.group() if m_num else None
                 self._session_meta[oid] = {
                     "term_id": term_id,
                     "session_number": snum or "",
