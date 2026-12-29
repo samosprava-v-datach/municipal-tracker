@@ -4,6 +4,7 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from itertools import count
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
@@ -159,7 +160,10 @@ def parse_votes_page(
     bod_map: dict[str, tuple[str, str | None]],
     jurisdiction_slug: str = "bratislava",
 ) -> tuple[list[RawVote], int]:
-    """Parse one page of Bratislava's Hlasovania tab. Returns (votes, max_page_num)."""
+    """Parse one page of Bratislava's Hlasovania tab. Returns (votes, last page).
+
+    The portal counts pages from 0, so a session on a single page has the last page 0.
+    """
     soup = BeautifulSoup(html_text, "lxml")
     votes: list[RawVote] = []
 
@@ -220,7 +224,7 @@ def parse_votes_page(
             )
         )
 
-    max_page = 1
+    max_page = 0
     for a in soup.select(".pagination a[href], .pager a[href]"):
         href = str(a.get("href", ""))
         qs = parse_qs(urlparse(href).query)
@@ -285,6 +289,8 @@ def parse_councilor_profile(
 class BratislavaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo hl. m. SR Bratislavy (zastupitelstvo.bratislava.sk)."""
 
+    parser_version = 2
+
     def __init__(self, *args, max_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.max_workers = max_workers
@@ -322,17 +328,22 @@ class BratislavaScraper(BaseScraper):
         seen: set[str] = set()
 
         for vol_obd_id, term_label in DEFAULT_TERM_IDS:
-            resp = client.get(LISTING_URL, params={"organTab": "0", "volObd": vol_obd_id})
-            resp.raise_for_status()
-            for stub, snum in parse_listing_page(resp.text):
-                if stub.session_id in seen:
-                    continue
-                seen.add(stub.session_id)
-                self._session_meta[stub.session_id] = {
-                    "term_id": term_label,
-                    "session_number": snum,
-                }
-                stubs.append(stub)
+            # The portal lists 20 sessions per page and counts the pages from 0.
+            for page in count():
+                resp = client.get(
+                    LISTING_URL, params={"organTab": "0", "volObd": vol_obd_id, "page": page}
+                )
+                resp.raise_for_status()
+                new = [x for x in parse_listing_page(resp.text) if x[0].session_id not in seen]
+                if not new:
+                    break
+                for stub, snum in new:
+                    seen.add(stub.session_id)
+                    self._session_meta[stub.session_id] = {
+                        "term_id": term_label,
+                        "session_number": snum,
+                    }
+                    stubs.append(stub)
 
         return sorted(
             stubs,
@@ -367,25 +378,26 @@ class BratislavaScraper(BaseScraper):
                     seen_vote_ids.add(v.vote_id)
                     all_votes.append(v)
 
-            if max_page > 1:
-                # Session cookie now holds rokovanie_tab_*=2; fetch ?page=N without tab param
-                # to avoid a 302 redirect that drops ?page=N.
-                base_session_url = stub.source_url.split("?")[0]
-                for p in range(2, max_page + 1):
-                    page_url = _with_query_params(base_session_url, {"page": str(p)})
-                    r = client.get(page_url)
-                    r.raise_for_status()
-                    page_votes, _ = parse_votes_page(
-                        r.text,
-                        session_id=stub.session_id,
-                        page_url=hlasovania_url,
-                        bod_map=bod_map,
-                        jurisdiction_slug=self.jurisdiction.slug,
-                    )
-                    for v in page_votes:
-                        if v.vote_id not in seen_vote_ids:
-                            seen_vote_ids.add(v.vote_id)
-                            all_votes.append(v)
+            # Session cookie now holds rokovanie_tab_*=2; fetch ?page=N without tab param
+            # to avoid a 302 redirect that drops ?page=N.
+            base_session_url = stub.source_url.split("?")[0]
+            page = 1
+            while page <= max_page:
+                r = client.get(_with_query_params(base_session_url, {"page": str(page)}))
+                r.raise_for_status()
+                page_votes, last_page = parse_votes_page(
+                    r.text,
+                    session_id=stub.session_id,
+                    page_url=hlasovania_url,
+                    bod_map=bod_map,
+                    jurisdiction_slug=self.jurisdiction.slug,
+                )
+                for v in page_votes:
+                    if v.vote_id not in seen_vote_ids:
+                        seen_vote_ids.add(v.vote_id)
+                        all_votes.append(v)
+                max_page = max(max_page, last_page)
+                page += 1
 
         all_votes.sort(key=lambda v: v.vote_number)
 
