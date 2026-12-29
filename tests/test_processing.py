@@ -203,6 +203,48 @@ def test_absences_use_members_known_from_sessions_with_complete_rosters(tmp_path
     assert rows["2022-2026", "Jana Nová"]["votes_absent"] == 0
 
 
+def test_a_replacement_is_not_absent_before_the_first_ballot(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "presov"
+    for number, first in ((1, None), (2, "Eva Mladá"), (3, None)):
+        write_session(raw_dir, number, "2022-2026", {"Jana Nová": "ZA"}, absences_inferred=True)
+        path = raw_dir / "sessions" / f"{number}.json"
+        session = json.loads(path.read_text(encoding="utf-8"))
+        ballot = session["votes"][0]
+        statuses = ("NEPRITOMNY", "ZA", "NEPRITOMNY") if first else ("ZA",)
+        session["votes"] = [
+            {**ballot, "vote_id": f"{number}-{i}", "records": [*ballot["records"]]}
+            for i in range(len(statuses))
+        ]
+        for vote, status in zip(session["votes"], statuses):
+            if first:
+                vote["records"].append({"councilor_name": first, "status": status})
+        path.write_text(json.dumps(session), encoding="utf-8")
+
+    process_jurisdiction("presov", tmp_path / "raw", tmp_path / "processed")
+    row = read_attendance(tmp_path / "processed", "presov")["2022-2026", "Eva Mladá"]
+    # The oath may have come after the first vote; the absence from the last one counts.
+    assert (row["total_votes"], row["votes_absent"]) == (2, 1)
+
+
+def test_sessions_of_one_day_keep_the_order_of_their_numbers(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "presov"
+    day = {"session_date": "2026-11-11", "absences_inferred": True}
+    write_session(
+        raw_dir, 1, "2026-2030", {"Jana Nová": "ZA"}, session_id="z", session_number="1", **day
+    )
+    write_session(
+        raw_dir, 2, "2026-2030", {"Peter Starý": "ZA"}, session_id="a", session_number="2", **day
+    )
+    both = dict.fromkeys(["Jana Nová", "Peter Starý"], "ZA")
+    write_session(raw_dir, 3, "2026-2030", both, session_date="2026-12-11")
+
+    process_jurisdiction("presov", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "presov")
+    # Nová was a member at session 2, Starý is not known to be one at session 1.
+    assert rows["2026-2030", "Jana Nová"]["votes_absent"] == 1
+    assert rows["2026-2030", "Peter Starý"]["votes_absent"] == 0
+
+
 def test_person_listed_twice_in_one_vote_has_one_ballot(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "bsk"
     write_session(raw_dir, 1, "2022-2026", {"Mgr. Karol Haas": "ZA", "Haas Karol": "NEHLASOVAL"})

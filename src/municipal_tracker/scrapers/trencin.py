@@ -6,11 +6,16 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
+import pymupdf
 from bs4 import BeautifulSoup
 
-from ..models import CouncilorMeta, RawSession, RawVote
+from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote
 from .base import BaseScraper, SessionStub
-from .pdf_voting import find_voting_pdf_urls, parse_slovak_voting_pdfs
+from .pdf_voting import (
+    add_excused_councilors,
+    find_voting_pdf_urls,
+    parse_slovak_voting_pdfs,
+)
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -20,6 +25,12 @@ LISTING_URL = f"{BASE_URL}/samosprava/mestske-zastupitelstvo/zasadnutia-zastupit
 COUNCILORS_URL = f"{BASE_URL}/samosprava/mestske-zastupitelstvo/poslankyne-a-poslanci-trencina/"
 
 _ISO_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+# A row of the attendance list: "HOŠTÁK Peter MBA, PhD." and below it "ospravedlnený".
+_EXCUSED_RE = re.compile(
+    r"^[ \t]*([^\W\d_]{2,})[ \t]+([^\W\d_]{2,})([^\n]*)\n\s*((?:ne)?ospravedlnen\w+|neprítomn\w+)",
+    re.I | re.M,
+)
+_TITLE_BEFORE_NAME_RE = re.compile(r"\b(?:Mgr|Ing|Bc|[A-Z][A-Za-z]*Dr|doc|prof)\b")
 
 
 def parse_trencin_listing(html_text: str, *, min_date: str = "2022-11-01") -> list[SessionStub]:
@@ -77,6 +88,33 @@ def parse_trencin_session_links(
     return voting_pdfs, minutes_pdf, resolutions_pdf
 
 
+def find_attendance_pdf_url(html_text: str) -> str | None:
+    """Return the attendance list ("Dochádzka") linked from a session detail page."""
+    for a in BeautifulSoup(html_text, "lxml").select("a[href$='.pdf']"):
+        href = str(a["href"])
+        if href.rsplit("/", 1)[-1].casefold().startswith("dochadzka"):
+            return urljoin(BASE_URL, href)
+    return None
+
+
+def parse_excused_councilors(pdf_bytes: bytes) -> list[CouncilorVote]:
+    """Return the councilors whom the attendance list states as absent."""
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        text = "\n".join(page.get_text() for page in doc).replace("\xa0", " ")
+    # The mayor is listed above this heading.
+    text = text.partition("Poslanci MsZ")[2]
+    return [
+        CouncilorVote(
+            councilor_name=" ".join(
+                [*(f"{t}." for t in _TITLE_BEFORE_NAME_RE.findall(rest)), first, surname.title()]
+            ),
+            status="NEPRITOMNY",
+            raw_status=status,
+        )
+        for surname, first, rest, status in _EXCUSED_RE.findall(text)
+    ]
+
+
 def parse_trencin_councilors(html_text: str) -> list[CouncilorMeta]:
     """Extract current Trenčín councilors from poslankyne-a-poslanci-trencina/."""
     soup = BeautifulSoup(html_text, "lxml")
@@ -114,7 +152,7 @@ def parse_trencin_councilors(html_text: str) -> list[CouncilorMeta]:
 class TrencinScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Trenčíne (trencin.sk HTML + voting PDFs)."""
 
-    parser_version = 3
+    parser_version = 4
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         resp = client.get(LISTING_URL)
@@ -144,6 +182,14 @@ class TrencinScraper(BaseScraper):
                 session_id=stub.session_id,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
+            attendance_url = find_attendance_pdf_url(resp.text)
+            # Those absent from the constituent session have not taken the oath of office yet.
+            if attendance_url and "ustanovujúce" not in stub.title.casefold():
+                attendance_resp = client.get(attendance_url)
+                attendance_resp.raise_for_status()
+                votes = add_excused_councilors(
+                    votes, parse_excused_councilors(attendance_resp.content)
+                )
 
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,

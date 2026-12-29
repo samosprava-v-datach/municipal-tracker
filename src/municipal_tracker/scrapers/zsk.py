@@ -30,6 +30,7 @@ ZSK_TERM_PAGES: tuple[tuple[str, str], ...] = (
 
 _DATE_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 _SESS_NUM_RE = re.compile(r"zasadnut[íi]\s*č\.\s*(\d+)", re.I)
+_HELD_ON_RE = re.compile(r"Konaného dňa\s+(\d{1,2}\.\s*\d{1,2}\.\s*\d{4})", re.I)
 
 _VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "za": ("ZA", "Za"),
@@ -202,7 +203,7 @@ def parse_zsk_vote_xml(
             warnings.append(f"Vote {vote_id}: unrecognized vote '{raw_label}' for '{full_name}'")
             continue
         party = " ".join((dep.attrib.get("party") or "").split())
-        if party:
+        if party and party != ".":  # a dot stands for no club
             clubs[full_name] = party
         records.append(CouncilorVote(councilor_name=full_name, status=status, raw_status=raw_label))
 
@@ -228,7 +229,7 @@ def parse_zsk_vote_xml(
 class ZskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Žilinského samosprávneho kraja (zilinskazupa.sk)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, max_vote_workers: int = 8, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -283,6 +284,9 @@ class ZskScraper(BaseScraper):
         idx_resp = client.get(stub.source_url)
         idx_resp.raise_for_status()
         soup = BeautifulSoup(idx_resp.text, "html.parser")
+        # The voting system prints the real date; the link on the portal is typed by hand.
+        held_on = _HELD_ON_RE.search(soup.get_text(" "))
+        session_date = (parse_zsk_date(held_on[1]) if held_on else None) or stub.session_date
         vote_urls: list[str] = []
         seen_urls: set[str] = set()
         for a in soup.find_all("a", href=True):
@@ -352,7 +356,7 @@ class ZskScraper(BaseScraper):
             session_id=stub.session_id,
             term_id=term_id,
             session_number=snum,
-            session_date=stub.session_date,
+            session_date=session_date,
             title=stub.title,
             source_url=stub.source_url,
             minutes_url=None,

@@ -172,13 +172,17 @@ def _find_agenda_heading(panel: Tag) -> str | None:
     return None
 
 
-def _extract_first_download_url(soup: BeautifulSoup, tab_pattern: str) -> str | None:
+def _extract_first_download_url(
+    soup: BeautifulSoup, tab_pattern: str, *, label: str = ""
+) -> str | None:
+    """Return the first link of a tab, preferring links whose text starts with `label`."""
     panel = soup.find(id=re.compile(rf"--{tab_pattern}$", re.I))
     if not isinstance(panel, Tag):
         return None
-    link = panel.find("a", href=True)
-    if not link:
+    links = panel.find_all("a", href=True)
+    if not links:
         return None
+    link = next((a for a in links if a.get_text(strip=True).startswith(label)), links[0])
     return urljoin(BASE_URL + "/", str(link["href"]).lstrip("/"))
 
 
@@ -193,6 +197,22 @@ def _extract_video_url(soup: BeautifulSoup) -> str | None:
     if link:
         return str(link["href"])
     return None
+
+
+def _drop_second_import(votes: list[RawVote]) -> list[RawVote]:
+    """Keep one copy when the portal imported all votes of a session twice.
+
+    The ids rise in the order of import, so the second half then repeats the first one. Single
+    equal votes are real: the council often votes on several proposals with the same result.
+    """
+    by_id = sorted(votes, key=lambda v: int(v.vote_id.rsplit("-", 1)[1]))
+    half = len(by_id) // 2
+    contents = [(v.agenda_item, v.title, v.records) for v in by_id]
+    if half < 2 or contents[:half] != contents[half:]:
+        return votes
+    second = {v.vote_id for v in by_id[half:]}
+    kept = [v for v in votes if v.vote_id not in second]
+    return [replace(v, vote_number=number) for number, v in enumerate(kept, start=1)]
 
 
 def parse_session_page(
@@ -286,11 +306,12 @@ def parse_session_page(
         session_date=stub.session_date,
         title=title,
         source_url=stub.source_url,
-        minutes_url=_extract_first_download_url(soup, r"zapi?snica"),
+        # The tab also holds attendance lists and annexes, often before the minutes.
+        minutes_url=_extract_first_download_url(soup, r"zapi?snica", label="Zápisnica"),
         resolutions_url=_extract_first_download_url(soup, r"uznesenia"),
         video_url=_extract_video_url(soup),
         fetched_at_utc=fetched_at_utc or datetime.now(UTC).isoformat(),
-        votes=votes,
+        votes=_drop_second_import(votes),
         warnings=warnings,
     )
 
@@ -304,6 +325,18 @@ _GRID_SYMBOLS: dict[str, tuple[VoteStatus, str]] = {
     "A": ("NEPRITOMNY", "Neprítomný"),
 }
 _GRID_TOTALS = {"Za": "ZA", "Proti": "PROTI", "Zdržal sa": "ZDRZAL_SA", "Zdržalo sa": "ZDRZAL_SA"}
+
+
+def _horizontal_rules(page: pymupdf.Page) -> list[float]:
+    """Return the y positions of the lines between table rows, drawn as lines or thin boxes."""
+    rules: set[float] = set()
+    for drawing in page.get_drawings():
+        for kind, *shape in drawing["items"]:
+            if kind == "l" and abs(shape[0].y - shape[1].y) < 1 < abs(shape[0].x - shape[1].x):
+                rules.add(shape[0].y)
+            elif kind == "re" and shape[0].width > 5:
+                rules |= {shape[0].y0, shape[0].y1}
+    return sorted(rules)
 
 
 def parse_grid_pdf(
@@ -330,7 +363,8 @@ def parse_grid_pdf(
             ]
             for page in doc
         ]
-    for page_no, cells in enumerate(pages, start=1):
+        page_rules = [_horizontal_rules(page) for page in doc]
+    for page_no, (cells, rules) in enumerate(zip(pages, page_rules), start=1):
         rotated = [
             ((b[0] + b[2]) / 2, t) for b, t, line in cells if t and abs(line["dir"][1]) > 0.9
         ]
@@ -359,9 +393,14 @@ def parse_grid_pdf(
 
         rows = [row for row in rows if len(row[1]) > len(columns) / 2]
         for idx, (y, ballots) in enumerate(rows):
-            bottom = rows[idx + 1][0] if idx + 1 < len(rows) else y + 40.0
+            # A title may start above the ballots or wrap below them, so the ruled row decides.
+            top = max((r for r in rules if r <= y + 6.0), default=y - 6.0)
+            next_y = rows[idx + 1][0] if idx + 1 < len(rows) else y + 40.0
+            bottom = min((r for r in rules if r > y + 6.0), default=next_y - 6.0)
             title_cells = [
-                (b[1], b[0], t) for b, t in level if b[0] < left and y - 6.0 <= b[1] < bottom - 6.0
+                (b[1], b[0], t)
+                for b, t in level
+                if b[0] < left and top <= (b[1] + b[3]) / 2 < bottom
             ]
             title = " ".join(t for *_, t in sorted(title_cells, key=lambda c: (round(c[0]), c[1])))
             number = len(votes) + 1
@@ -451,6 +490,8 @@ def parse_councilors_page(html_text: str, *, term_id: str) -> list[CouncilorMeta
 
 class TrnavaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo mesta Trnava (trnava.sk/zasadnutia/msz)."""
+
+    parser_version = 3
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         visited: set[str] = set()

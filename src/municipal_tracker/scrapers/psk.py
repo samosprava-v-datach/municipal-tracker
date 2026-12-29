@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 
 import httpx
@@ -15,6 +15,17 @@ logger = logging.getLogger(__name__)
 
 PSK_API_BASE = "https://psk.sk/wp-json/psk/v1"
 PSK_PORTAL_URL = "https://psk.sk/domov/samosprava/zpsk/hlasovanie-poslancov-z-psk/"
+
+# Wrong dates in the API, by id_sitting. Session 15 took place on 26 August 2024 according to
+# https://psk.sk/15-zasadnutie-zpsk-26082024/ and to later resolutions that cite its resolutions.
+_DATE_CORRECTIONS = {"163": "2024-08-26"}
+
+_TOTALS: dict[str, VoteStatus] = {
+    "voters_aye": "ZA",
+    "voters_no": "PROTI",
+    "voters_abstained": "ZDRZAL_SA",
+    "voters_not_voting": "NEHLASOVAL",
+}
 
 _VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "za": ("ZA", "Za"),
@@ -147,6 +158,12 @@ def parse_psk_ballots(
         if not records:
             continue
 
+        printed = {s: int(str(first[k])) for k, s in _TOTALS.items() if first.get(k) is not None}
+        counted = Counter(r.status for r in records)
+        if any(counted[status] != total for status, total in printed.items()):
+            read = {status: counted[status] for status in printed}
+            warnings.append(f"Vote {vote_id}: names give {read}, the source prints {printed}")
+
         votes.append(
             RawVote(
                 vote_id=vote_id,
@@ -166,14 +183,10 @@ def parse_psk_ballots(
 class PskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Prešovského samosprávneho kraja (psk.sk WP REST API)."""
 
-    def __init__(
-        self,
-        *args,
-        years: tuple[int, ...] = (2026, 2025, 2024, 2023, 2022),
-        **kwargs,
-    ) -> None:
+    parser_version = 2
+
+    def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.years = years
         self._sitting_meta: dict[str, dict[str, str]] = {}
 
     def fetch_councilors(self, client: httpx.Client) -> list[CouncilorMeta]:
@@ -229,7 +242,7 @@ class PskScraper(BaseScraper):
         seen: set[str] = set()
         self._sitting_meta.clear()
 
-        for year in self.years:
+        for year in range(datetime.now(UTC).year, 2021, -1):
             resp = client.post(
                 f"{PSK_API_BASE}/sitting/html",
                 json={"page": 1, "limit": 100, "year": str(year)},
@@ -245,6 +258,7 @@ class PskScraper(BaseScraper):
                 id_sitting = str(row.get("id_sitting") or row.get("id") or "").strip()
                 if not n_sitting or not id_sitting:
                     continue
+                sdate = _DATE_CORRECTIONS.get(id_sitting, sdate)
                 sid = f"{yr}-{n_sitting}"
                 if sid in seen:
                     continue
@@ -254,7 +268,7 @@ class PskScraper(BaseScraper):
                 self._sitting_meta[sid] = {
                     "n_sitting": n_sitting,
                     "year": yr,
-                    "id_sitting": id_sitting,
+                    "voting_count": str(row.get("voting_count") or 0),
                     "term_id": infer_psk_term(sdate),
                 }
                 stubs.append(
@@ -294,7 +308,7 @@ class PskScraper(BaseScraper):
                 break
             all_rows.extend(batch)
             total = int(payload.get("total") or len(all_rows))
-            if len(all_rows) >= total or len(batch) < 5000:
+            if len(all_rows) >= total:
                 break
             page += 1
 
@@ -303,6 +317,11 @@ class PskScraper(BaseScraper):
             session_id=stub.session_id,
             jurisdiction_slug=self.jurisdiction.slug,
         )
+        listed = int(meta.get("voting_count") or 0)
+        if listed > len(votes):
+            warnings.append(
+                f"Session {stub.session_id}: {listed} votes listed, only {len(votes)} with names"
+            )
 
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,

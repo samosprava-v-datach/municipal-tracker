@@ -10,6 +10,9 @@ from municipal_tracker.scrapers.bbsk import (
 )
 from municipal_tracker.scrapers.nitra import parse_printed_dates
 from municipal_tracker.scrapers.pdf_voting import (
+    _extract_names,
+    _Line,
+    _Span,
     parse_slovak_voting_pdf,
     parse_slovak_voting_pdfs,
     parse_vote_table_pdf,
@@ -396,6 +399,58 @@ def test_vote_table_pdf() -> None:
         "Peter Dvoran": "NEPRITOMNY",
         "László Pék": "ZDRZAL_SA",
     }
+
+
+def test_vote_table_pdf_with_a_time_beside_the_degree_and_a_repeated_row() -> None:
+    rows = [
+        ("Novák", "Ján", "Mgr. Apr 17; 2023 10:08:26", "Za"),
+        ("Horváthová", "Eva", "MPH, MHA Apr 17; 2023 10:08:26", "Za"),
+        ("Kováč", "Peter", "Ing. Apr 17; 2023 10:08:27", "Proti"),
+        ("Kováč", "Peter", "Ing. Apr 17; 2023 10:08:27", "Proti"),
+    ]
+    cells = [(120.0, 73.0, "Výsledok hlasovania č. 6 - bod č. 3 - Rôzne", True)]
+    for i, row in enumerate(rows):
+        xs = (80.0, 170.0, 240.0, 460.0)
+        cells += [(x, 160.0 + 12 * i, text, False) for x, text in zip(xs, row)]
+    (vote,) = parse_vote_table_pdf(
+        make_pdf(cells), session_id="s", voting_pdf_url="u", jurisdiction_slug="zsk"
+    )
+    assert [(r.councilor_name, r.status) for r in vote.records] == [
+        ("Novák Ján Mgr.", "ZA"),
+        ("Horváthová Eva MPH, MHA", "ZA"),
+        ("Kováč Peter Ing.", "PROTI"),
+    ]
+
+
+def test_a_sum_in_the_resolution_is_not_the_list_of_names() -> None:
+    # Nitra, 18 November 2025: the bold number of a paragraph after "Spolu:" cut the vote off
+    rows = heading(1, 80, za=1)
+    rows[4:4] = [(70, 270, "Spolu:", False), (70, 284, "8.", True)]
+    rows = [(x, 80 + 14 * i, text, bold) for i, (x, _, text, bold) in enumerate(rows)]
+    y = rows[-1][1] + 14
+    page = [*rows, (70, y, "Za:", False), *person(70, y + 14, "Mgr. Ján", "Novák")]
+    votes, _ = parse_slovak_voting_pdf(
+        make_pdf(page), session_id="s", voting_pdf_url="u", jurisdiction_slug="nitra"
+    )
+    assert [ballots(v) for v in votes] == [{"Mgr. Ján Novák": "ZA"}]
+
+
+def test_surname_wrapped_under_a_cell_that_is_higher_than_its_line() -> None:
+    # Žilina, 12 December 2023: the second cell of a line stood 12 points above the first one
+    def line(y: float, *spans: tuple[str, bool, float, float]) -> _Line:
+        parts = [_Span(text, bold, x, x + 80, top) for text, bold, x, top in spans]
+        return _Line(1, y, "".join(sp.text for sp in parts), parts)
+
+    lines = [
+        line(
+            112,
+            ("Ing. Ján ", False, 70, 112),
+            ("Novák", True, 151, 112),
+            ("Mgr. Eva ", False, 300, 100),
+        ),
+        line(112, ("Horváthová", True, 300, 112)),
+    ]
+    assert _extract_names(lines) == ["Ing. Ján Novák", "Mgr. Eva Horváthová"]
 
 
 def test_trnava_grid_pdf() -> None:

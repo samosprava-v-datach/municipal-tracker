@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import pymupdf
+
+from municipal_tracker.scrapers.ksk import parse_ksk_vote_pdf
+
+FONT = pymupdf.Font("cjk")  # built in, covers Slovak diacritics
+
+
+def parse(header: list[tuple[float, float, str]], rows: list[tuple[str, str]]):
+    """Parse a voting PDF with the given header lines and (name, vote) rows."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    writer = pymupdf.TextWriter(page.rect)
+    runs = [
+        *header,
+        *((53, 189, "Riadok"), (102, 189, "Karta"), (149, 189, "Titul Meno Priezvisko")),
+        *((401, 189, "Strana"), (478, 189, "Hlasoval(a)")),
+    ]
+    for i, (name, vote) in enumerate(rows, start=1):
+        y = 192 + 12 * i
+        runs += [(78, y, str(i)), (120, y, str(i)), (149, y, name), (478, y, vote)]
+    for x, y, text in runs:
+        writer.append((x, y), text, font=FONT, fontsize=8)
+    writer.write_text(page)
+    return parse_ksk_vote_pdf(doc.tobytes(), vote_id="v", vote_number=1, source_url="u")
+
+
+def header(title: str, *note: str) -> list[tuple[float, float, str]]:
+    return [
+        (59, 54, title),
+        *((59, 85 + 10 * i, line) for i, line in enumerate(note)),
+        # The date stands slightly higher than the session on the same line
+        (456, 135, "Dňa: 28.10.2024 11:24"),
+        (57, 137, "Zasadnutie č. 202407 - 16. zasadnutie zastupiteľstva"),
+    ]
+
+
+def test_excused_councilor_is_absent() -> None:
+    vote, warnings = parse(
+        header("Výsledok hlasovania č. 1 - bod č. 1. - Otvorenie"),
+        [("Adnan Akram", "Za"), ("Ing. Dušan Tomaško", "Ospravedlnený")],
+    )
+    assert vote is not None
+    assert [(r.councilor_name, r.status) for r in vote.records] == [
+        ("Adnan Akram", "ZA"),
+        ("Ing. Dušan Tomaško", "NEPRITOMNY"),
+    ]
+    assert warnings == []
+
+
+def test_councilor_with_unknown_vote_is_reported() -> None:
+    vote, warnings = parse(
+        header("Výsledok hlasovania č. 1 - bod č. 1. - Otvorenie"),
+        [("Adnan Akram", "Za"), ("Ing. Dušan Tomaško", "Neznámy")],
+    )
+    assert vote is not None
+    assert len(vote.records) == 1
+    assert len(warnings) == 1
+    assert "Ing. Dušan Tomaško" in warnings[0] and "Neznámy" in warnings[0]
+
+
+def test_title_keeps_words_that_contain_a_column_name() -> None:
+    vote, _ = parse(
+        header("VÝSLEDOK HLASOVANIA č. 22 - BOD č. 6 - Poriadok odmeňovania zamestnancov"),
+        [("Adnan Akram", "ZA")],
+    )
+    assert vote is not None
+    assert (vote.vote_number, vote.agenda_item) == (22, "Bod 6")
+    assert vote.title == "Poriadok odmeňovania zamestnancov"
+
+
+def test_title_keeps_a_date() -> None:
+    vote, _ = parse(
+        header("VÝSLEDOK HLASOVANIA č. 16 - BOD č. 4 - Zmena uznesenia zo dňa 22.08.2022 o nájme"),
+        [("Adnan Akram", "ZA")],
+    )
+    assert vote is not None
+    assert vote.title == "Zmena uznesenia zo dňa 22.08.2022 o nájme"
+
+
+def test_title_includes_the_note_that_tells_votes_on_one_item_apart() -> None:
+    vote, _ = parse(
+        header(
+            "VÝSLEDOK HLASOVANIA č. 9 - BOD č. 2 - Určenie volebných obvodov",
+            "(Poznámka: Zmätočné hlasovanie (návrh na uznesenie) -",
+            "p. Petrik)",
+        ),
+        [("Adnan Akram", "ZA")],
+    )
+    assert vote is not None
+    assert vote.title == (
+        "Určenie volebných obvodov — Zmätočné hlasovanie (návrh na uznesenie) - p. Petrik"
+    )

@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pymupdf
+
+from municipal_tracker.registry import get_jurisdiction
+from municipal_tracker.scrapers.base import SessionStub
+from municipal_tracker.scrapers.trencin import TrencinScraper
+
+VOTE_LINES = """HLASOVANIE POSLANCOV
+Číslo hlasovania: 1
+Schválenie programu
+Poslanci mestského zastupiteľstva hlasovali nasledovne:
+Za: 2
+Proti: 0
+Zdržali sa: 0
+Nehlasovali: 0
+Prítomní: 2
+Návrh bol schválený.
+Za:
+Mgr. Miloslav Baco
+Ing. Drahoslav Bočák"""
+
+# The mayor is excused as well, but he is not a councilor. Bočák came later and voted.
+ATTENDANCE_LINES = """PREZENČNÁ LISTINA
+Volebný obvod
+Meno a priezvisko
+Vlastnoručný podpis
+Primátor mesta:
+RYBNÍČEK Richard Mgr.
+ospravedlnený
+Poslanci MsZ:
+3
+BACO Miloslav Mgr.
+prítomný
+1
+BOČÁK Drahoslav Ing.
+ospravedlnený
+2
+HOŠTÁK Peter MBA, PhD.
+ospravedlnený
+4
+LORENCOVÁ Naďa JUDr., Mgr.
+ospravedlnená
+2
+Gabrhelová Martina Mgr.
+prítomná"""
+
+
+def _pdf(lines: str) -> bytes:
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        html = "".join(f"<p style='margin:0'>{line}</p>" for line in lines.splitlines())
+        page.insert_htmlbox(pymupdf.Rect(40, 40, 560, 800), html)
+        return doc.tobytes()
+
+
+def _absent(tmp_path: Path, title: str) -> dict[str, str]:
+    files = {
+        "/Hlasovanie-MsZ.pdf": _pdf(VOTE_LINES),
+        "/Dochadzka-MsZ.pdf": _pdf(ATTENDANCE_LINES),
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path in files:
+            return httpx.Response(200, content=files[request.url.path])
+        links = "".join(f'<a href="{path}">{path[1:-4]}</a>' for path in files)
+        return httpx.Response(200, text=links)
+
+    stub = SessionStub("1", title, "2026-09-17", "https://trencin.sk/detail")
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        session = TrencinScraper(get_jurisdiction("trencin"), tmp_path).fetch_session(client, stub)
+    assert len(session.votes) == 1
+    records = session.votes[0].records
+    assert sum(r.status == "ZA" for r in records) == 2
+    return {r.councilor_name: r.status for r in records if r.status != "ZA"}
+
+
+def test_councilors_excused_from_a_whole_session_are_absent(tmp_path: Path) -> None:
+    # Vote reports name only those present, so absences at the last session of a term were lost.
+    assert _absent(tmp_path, "Zasadnutie Mestského zastupiteľstva") == {
+        "Peter Hošták": "NEPRITOMNY",
+        "JUDr. Mgr. Naďa Lorencová": "NEPRITOMNY",
+    }
+
+
+def test_elected_but_unsworn_councilors_are_not_absent_at_the_constituent_session(
+    tmp_path: Path,
+) -> None:
+    title = "Zasadnutie Mestského zastupiteľstva - ustanovujúce"
+    assert _absent(tmp_path, title) == {}
