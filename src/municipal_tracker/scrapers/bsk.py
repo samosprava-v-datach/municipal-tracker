@@ -39,7 +39,7 @@ _STATED_IN_MINUTES: dict[tuple[str, str], dict[str, dict[str, range | tuple[int,
         # Spoke during or right after the vote about trouble with the system
         "not_voting": {
             "Juraj Pátek": (4,),
-            "Martin Chren": (2,),
+            "Ing. Martin Chren": (2,),
             "Marian Greksa": (3,),
         },
     },
