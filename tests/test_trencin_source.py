@@ -86,6 +86,23 @@ def test_councilors_excused_from_a_whole_session_are_absent(tmp_path: Path) -> N
     }
 
 
+def test_resolutions_in_several_files_are_linked_by_the_session_page(tmp_path: Path) -> None:
+    # 28 January 2026: the first file has one resolution, the second the other 17
+    names = ["Uznesenia-MsZ_2026_01_28.pdf", "Uznesenia-MsZ_2026_01_28-pokracovanie.pdf"]
+
+    def resolutions_url(files: list[str]) -> str | None:
+        page = "".join(f'<a href="/{name}">{name}</a>' for name in files)
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, text=page))
+        stub = SessionStub("1", "Zasadnutie", "2026-01-28", "https://trencin.sk/detail")
+        with httpx.Client(transport=transport) as client:
+            scraper = TrencinScraper(get_jurisdiction("trencin"), tmp_path)
+            return scraper.fetch_session(client, stub).resolutions_url
+
+    assert resolutions_url(names) == "https://trencin.sk/detail"
+    assert resolutions_url(names[:1]) == f"https://trencin.sk/{names[0]}"
+    assert resolutions_url([]) is None
+
+
 def test_elected_but_unsworn_councilors_are_not_absent_at_the_constituent_session(
     tmp_path: Path,
 ) -> None:
