@@ -1,0 +1,235 @@
+{
+  "banska-bystrica": {
+    "2018-2-2018-12-18": [
+      {
+        "why": "The voting document lists 26 people in every vote, none of them Vladimír Sklenka or Martin Turčan. The minutes count the same: 26 present and 5 absent of 31, only 3 of them excused. The attendance list has both as present, but they took part in no vote.",
+        "source": [
+          "https://egov.banskabystrica.sk/FileOutputHttpHandler.ashx?arguments=CBWcmsc%2b1NGQlrQH%2fkSyCfXa0EOM4V8XKWw7ZIH4FuHIfUI3uS0v5XxA6NZXjfDKLlh%2fXsyVRkk6BVuukhqZs%2bPSaDd0XuUixg%3d%3d",
+          "https://egov.banskabystrica.sk/FileOutputHttpHandler.ashx?arguments=CD2RHdidWtKSSUQ%2fLNFgJT9FxoQeARHsCopWl%2fUbZasVExg0evVLd7oV3RexSkUbHU1lmzHPqfcWvFEeULgyNgike%2bHto0ZTvA%3d%3d"
+        ],
+        "votes": {
+          "*": {
+            "ballots": {
+              "PhDr. Vladimír Sklenka, PhD.": "NEPRITOMNY",
+              "Ing. Martin Turčan": "NEPRITOMNY"
+            }
+          }
+        }
+      }
+    ],
+    "2021-20-2021-12-07": [
+      {
+        "why": "The table prints the ballot of Martin Klus as \"NA\". The totals are 27 for, nobody against, abstaining or not voting, and 4 absent; without him there are 26 for and 4 absent.",
+        "source": [
+          "https://egov.banskabystrica.sk/FileOutputHttpHandler.ashx?arguments=CNNddf9ahT%2byFYOENwsETEIBBYwmgy0t1WmaMDQOxyxPHdX6y%2fciZR%2foQ5C5dYyCl7wz1T%2bUb%2fPz9U3O80QuYIQz%2fi1bmcoVDQ%3d%3d#page=11"
+        ],
+        "votes": {
+          "11-11": {
+            "ballots": {
+              "doc. PhDr. Martin Klus, PhD. MBA": "ZA"
+            }
+          }
+        }
+      }
+    ],
+    "2022-9-2022-03-16": [
+      {
+        "why": "The heading of item 2 is printed below the note \"návrh 1j\" in 0003.docx of the archive.",
+        "source": [
+          "https://egov.banskabystrica.sk/FileOutputHttpHandler.ashx?arguments=COjqCRgrfsjV%2f0KmJCl51l5y0AuylibR6aMwjGg1AMuvzQy8fG8hi8Lu7oURt%2fAA%2fsdOTqjZ228c2zdN4XgVQp11ilAzjWmtkA%3d%3d"
+        ],
+        "votes": {
+          "3-3": {
+            "title": "Voľba návrhovej komisie - návrh 1"
+          }
+        }
+      }
+    ],
+    "2022-22-2022-04-05": [
+      {
+        "why": "The note covers the last word of the title.",
+        "source": [
+          "https://egov.banskabystrica.sk/FileOutputHttpHandler.ashx?arguments=CEUk6mgwZhG7w6QI9iXrGV4Kq8Sd%2faliANUqw2JK3s4ts2yd0GJYAfDB4pmzZ8g2T7se%2fVQ5OM1cE2sbYfHmxPP0HrUkOXJ3mQ%3d%3d#page=24"
+        ],
+        "votes": {
+          "24-24": {
+            "replace_in_title": [
+              "štátny d ik",
+              "štátny podnik"
+            ]
+          }
+        }
+      }
+    ],
+    "2022-21-2022-02-08": [
+      {
+        "why": "The titles end with the note and one with the submitter; numbers of items are printed with a space between the digits.",
+        "source": [
+          "https://egov.banskabystrica.sk/FileOutputHttpHandler.ashx?arguments=CLggaDkwqVMDmkYMcEveLfUtmmMGtKIU28XwJ1ZYiBxjHB2%2fjm9URSNaIs4Fx4YnxEJGcJnbbfPf7v24NM5Q6%2fwl7YsLP1fbLQ%3d%3d"
+        ],
+        "votes": {
+          "26-26": {
+            "agenda_item": "Bod 12."
+          },
+          "27-27": {
+            "agenda_item": "Bod 12."
+          },
+          "28-28": {
+            "agenda_item": "Bod 13."
+          },
+          "29-29": {
+            "agenda_item": "Bod 14."
+          },
+          "30-30": {
+            "agenda_item": "Bod 15."
+          },
+          "31-31": {
+            "agenda_item": "Bod 16.",
+            "title": "Informácia o aktuálnych aktivitách mesta Banská Bystrica v oblasti životného prostredia"
+          },
+          "32-32": {
+            "agenda_item": "Bod 17.",
+            "title": "Dodatok č. 1 k Rokovaciemu poriadku komisií Mestského zastupiteľstva v Banskej Bystrici - návrh 1"
+          },
+          "33-33": {
+            "agenda_item": "Bod 17.",
+            "title": "Dodatok č. 1 k Rokovaciemu poriadku komisií Mestského zastupiteľstva v Banskej Bystrici"
+          },
+          "34-34": {
+            "agenda_item": "Bod 18."
+          },
+          "35-35": {
+            "agenda_item": "Bod 19."
+          },
+          "37-37": {
+            "agenda_item": "Bod 21."
+          },
+          "39-39": {
+            "agenda_item": "Bod 24."
+          },
+          "25-25": {
+            "title": "Všeobecne záväzné nariadenie Mesta Banská Bystrica č..72022 o určení miesta a času zápisu do 1. ročníka základných škôl v zriaďovateľskej pôsobnosti Mesta Banská Bystrica"
+          },
+          "38-38": {
+            "title": "Správa o vybavovaní interpelácií poslancov MsZ zo zasadnutia MsZ dňa 7. decembra 2021"
+          }
+        }
+      }
+    ]
+  },
+  "nitra": {
+    "38-riadne-zasadnutie-mestskeho-zastupitelstva-v-nitre-zvolane-na-27-01-2026-05-02-2026-a-na-19-02-2026": [
+      {
+        "why": "The document of 5 February 2026 calls vote 1 \"Prezentácia\".",
+        "source": [
+          "https://nitra.sk/wp-content/uploads/2026/01/Hlasovania.pdf"
+        ],
+        "votes": {
+          "1-29": {
+            "title": "Prezentácia"
+          }
+        }
+      }
+    ]
+  },
+  "nsk": {
+    "53237": [
+      {
+        "why": "Data of the voting system follow the title.",
+        "source": [
+          "https://www.unsk.sk/files/showfile/96168#page=131"
+        ],
+        "votes": {
+          "65-65": {
+            "title": "Hlasovanie č. 65 o materiáli ako celku."
+          }
+        }
+      }
+    ],
+    "53430": [
+      {
+        "why": "The heading of table 35 is garbled, the other tables have \"Zmena rozpočtu\".",
+        "source": [
+          "https://www.unsk.sk/files/showfile/97275"
+        ],
+        "votes": {
+          "25-25": {
+            "replace_in_title": [
+              "Z čt FK",
+              "Zmena rozpočtu FK"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "ttsk": {
+    "b0d880a0-e2f5-4d00-83ad-361360f28612": [
+      {
+        "why": "The votes were by show of hands outside the usual hall, counted on an old list of names. It has Stanislav Chovanec, who last voted in April 2018, and not Rastislav Caletka, who has his seat since June 2018. The attendance list and the minutes have 38 people present, among them Caletka and not Chovanec, and each vote has 38 ballots.",
+        "source": [
+          "https://osam.trnava-vuc.sk/OSamApi/fileDownloadDZ/dee8e299-8cb2-412f-b855-f5704095dc83",
+          "https://osam.trnava-vuc.sk/OSamApi/fileDownloadDZ/793d8c58-9801-4b8d-bfea-012f6c374be0",
+          "https://osam.trnava-vuc.sk/OSamApi/fileDownloadDZ/00230024-4187-45d4-ae96-fe9ddc44d70c"
+        ],
+        "votes": {
+          "*": {
+            "ballots": {
+              "Rastislav Caletka": "ZA"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "zsk": {
+    "2022-2026-20": [
+      {
+        "why": "The link on the portal has a wrong day. The page and the minutes have 24 March 2025.",
+        "source": [
+          "https://www.zilinskazupa.sk/files/odbory/organizacny/rok-2025/hlasovania/20-zasadnutie/fullindex.html",
+          "https://www.zilinskazupa.sk/files/zapisnica-z-20-zz-zsk-24-3-2025-v-r.pdf"
+        ],
+        "title": "Výsledky hlasovania na zasadnutí č. 20 – 24. 3. 2025"
+      }
+    ],
+    "2022-2026-5": [
+      {
+        "why": "The document of vote 6 has 45 rows, all for, and the minutes 45 for, but Július Piták has two rows. The list is alphabetical and the second one is where Ján Prílepok is in vote 5. Only he and Tomáš Zanovit are missing, whose place is at the end.",
+        "source": [
+          "https://www.zilinskazupa.sk/files/odbory/organizacny/rok-2023/hlasovania/5-zasadnutie/5-zz-hlasovanie-6.pdf",
+          "https://www.zilinskazupa.sk/files/odbory/organizacny/rok-2023/hlasovania/5-zasadnutie/5-zz-hlasovanie-5.pdf",
+          "https://www.zilinskazupa.sk/files/0_2023/6_jun/19_jun/zapisnica-z-5-zz-zsk-17-04-2023.pdf"
+        ],
+        "votes": {
+          "6": {
+            "ballots": {
+              "Ing. Ján Prílepok": "ZA"
+            }
+          }
+        }
+      },
+      {
+        "why": "A line break in the heading is not a dash.",
+        "source": [
+          "https://www.zilinskazupa.sk/files/odbory/organizacny/rok-2023/hlasovania/5-zasadnutie/5-zz-hlasovanie-2.pdf",
+          "https://www.zilinskazupa.sk/files/odbory/organizacny/rok-2023/hlasovania/5-zasadnutie/5-zz-hlasovanie-4.pdf"
+        ],
+        "votes": {
+          "2": {
+            "replace_in_title": [
+              "návrhu — podpredsedu",
+              "návrhu podpredsedu"
+            ]
+          },
+          "4": {
+            "replace_in_title": [
+              "dotácie — z vlastných",
+              "dotácie z vlastných"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

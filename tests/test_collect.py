@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from municipal_tracker import collection
+from municipal_tracker import collection, corrections
 from municipal_tracker.models import CouncilorMeta, CouncilorVote, RawSession, RawVote
 from municipal_tracker.registry import get_jurisdiction
 from municipal_tracker.scrapers.base import BaseScraper, SessionStub
@@ -93,3 +93,28 @@ def test_failing_portal_does_not_stop_the_others_or_lose_data(tmp_path: Path, mo
     assert collection.collect_jurisdictions(slugs, tmp_path) == ["bratislava"]
     assert (tmp_path / "bratislava" / "sessions" / "1.json").exists()
     assert (tmp_path / "nitra" / "sessions" / "1.json").exists()
+
+
+def test_corrections_change_ballots_and_titles_of_a_collected_session(monkeypatch) -> None:
+    def vote(tail: str) -> dict:
+        record = {"councilor_name": "Ing. Ján Malý", "status": "NEPRITOMNY", "raw_status": "x"}
+        return {"vote_id": f"nitra-1-{tail}", "title": "štátny d ik", "records": [record]}
+
+    def corrected(**correction) -> dict:
+        rules = {"nitra": {"1": [{"why": "", "source": [], **correction}]}}
+        monkeypatch.setattr(corrections, "_load", lambda: rules)
+        session = {"session_id": "1", "title": "t", "votes": [vote("1-1"), vote("2-2")]}
+        return corrections.apply_corrections("nitra", session)
+
+    everywhere = corrected(title="T", votes={"*": {"ballots": {"Eva Nová": "ZA"}}})
+    assert everywhere["title"] == "T"
+    assert [len(v["records"]) for v in everywhere["votes"]] == [2, 2]
+
+    change = {"ballots": {"Ján Malý": "ZA"}, "replace_in_title": ["d ik", "podnik"]}
+    first, second = corrected(votes={"2-2": change})["votes"]
+    assert (first["title"], first["records"][0]["status"]) == ("štátny d ik", "NEPRITOMNY")
+    assert second["title"] == "štátny podnik"
+    assert [r["status"] for r in second["records"]] == ["ZA"]
+
+    with pytest.raises(ValueError, match="no vote 3-3"):
+        corrected(votes={"3-3": {"title": "x"}})

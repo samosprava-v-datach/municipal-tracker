@@ -209,6 +209,23 @@ def test_absences_use_members_known_from_sessions_with_complete_rosters(tmp_path
     assert rows["2022-2026", "Jana Nová"]["votes_absent"] == 0
 
 
+def test_trials_of_the_voting_device_do_not_count(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "zsk"
+    write_session(raw_dir, 1, "2022-2026", {"Jana Nová": "NEHLASOVAL"})
+    path = raw_dir / "sessions" / "1.json"
+    session = json.loads(path.read_text(encoding="utf-8"))
+    session["votes"] = [
+        {**session["votes"][0], "vote_id": title, "title": title}
+        for title in ("Skúška hlasovacieho zariadenia", "Skušobné hlasovanie )", "Skúšky v škole")
+    ]
+    path.write_text(json.dumps(session), encoding="utf-8")
+
+    process_jurisdiction("zsk", tmp_path / "raw", tmp_path / "processed")
+    assert (
+        read_attendance(tmp_path / "processed", "zsk")["2022-2026", "Jana Nová"]["total_votes"] == 1
+    )
+
+
 def test_a_replacement_is_not_absent_before_the_first_ballot(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "presov"
     for number, first in ((1, None), (2, "Eva Mladá"), (3, None)):

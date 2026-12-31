@@ -52,7 +52,7 @@ SHOWN_NAMES: dict[str, dict[str, str]] = {
 }
 
 
-# Groups that the source no longer states: term -> group -> people. The page of the councilors of
+# Groups that the source does not state right: term -> group -> people. The page of councilors of
 # Trnava has only the current districts. Results of 2022: https://www.trnava.sk/aktualita/12171/
 COUNCILOR_GROUPS: dict[str, dict[str, dict[str, str]]] = {
     "trnava": {
@@ -78,7 +78,13 @@ COUNCILOR_GROUPS: dict[str, dict[str, dict[str, str]]] = {
             ),
             "Volebný obvod č. 6 Trnava – Modranka": "Juraj Šarmír",
         }
-    }
+    },
+    # They left their club during the term, and the open data keep the club of the first sessions.
+    # Attendance of 5 October 2026:
+    # https://www.kosice.sk/mesto/samosprava/mestske-zastupitelstvo/2022-2026/zasadnutie/39
+    "kosice": {"2022-2026": {"Nezaradení": "Tibor Bačinský, Marcel Vrchota"}},
+    # The source has "Nezávislá poslankyňa" for her, the same group as the others
+    "nsk": {"2022-2026": {"Nezávislý poslanec": "Marta Balážová"}},
 }
 # Councilors whom the source lists as absent or not voting before they took the oath: the date and
 # number of the last vote before it, according to the minutes or resolutions of the council.
@@ -118,12 +124,11 @@ LAST_VOTE_BEFORE_OATH: dict[str, dict[str, tuple[str, int]]] = {
     "zsk": {
         "Magdaléna Zmarzláková": ("2024-02-26", 3),
         "Ján Blcháč": ("2026-12-14", 17),  # had not taken the oath by the end of the session
-        # Miroslav Dráb is absent in vote 1 of that session, but he took the oath before it. The
-        # oath is item 2 of the programme, yet the recording has it at 7:11 and vote 1 at 20:12:
-        # https://www.youtube.com/live/tmSs8zHMP_E
     },
 }
 # Bullets of symbol fonts have codes that no other font can show
+# Tests of the voting device are in the records, but nobody decides anything in them
+TRIAL_VOTE_RE = re.compile(r"\bskus(?:ka|obne) hlasova")
 SYMBOL_FONT_RE = re.compile("[\uf000-\uf8ff]")
 
 
@@ -327,6 +332,12 @@ def _write_jsonl(path: Path, df: pl.DataFrame) -> None:
 def _read_sessions(slug: str, raw_dir: Path) -> list[dict]:
     files = sorted((raw_dir / "sessions").glob("*.json"))
     sessions = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    for s in sessions:
+        s["votes"] = [
+            v
+            for v in s.get("votes") or []
+            if not TRIAL_VOTE_RE.search(strip_diacritics(v.get("title") or "").casefold())
+        ]
     _apply_aliases(slug, sessions)
     return sessions
 

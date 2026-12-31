@@ -8,6 +8,7 @@ import pytest
 from municipal_tracker.registry import JURISDICTIONS
 from municipal_tracker.scrapers.kosice import (
     KosiceScraper,
+    _vote_title,
     build_kosice_sessions_for_term,
     normalize_ke_status,
     parse_ke_date,
@@ -110,3 +111,17 @@ def test_portal_error_is_not_mistaken_for_an_empty_table(tmp_path: Path) -> None
     )
     with httpx.Client(transport=transport) as client, pytest.raises(RuntimeError, match="ArcGIS"):
         KosiceScraper(JURISDICTIONS["kosice"], tmp_path).discover_sessions(client)
+
+
+@pytest.mark.parametrize(
+    ("note", "category", "title"),
+    [
+        ("64.2", "Uznesenie", "Uznesenie - 64.2"),
+        ("- 3..", "Uznesenie", "Uznesenie - 3.."),
+        ("podľa návrhu p. Špaka", "Uznesenie", "podľa návrhu p. Špaka"),
+        ("", "Uznesenie", "Uznesenie"),
+        ("2.", "", "2."),
+    ],
+)
+def test_a_note_without_words_is_shown_after_its_category(note, category, title) -> None:
+    assert _vote_title(note, category) == title

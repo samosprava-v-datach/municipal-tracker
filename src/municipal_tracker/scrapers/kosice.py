@@ -35,6 +35,14 @@ KOSICE_TERM_SERVICES: list[tuple[str, str, str]] = [
 
 _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 
+
+def _vote_title(note: str, category: str) -> str:
+    """Return the note of a vote, after its category when the note is only a number or a letter."""
+    if note and category and not re.search(r"[^\W\d_]{3}", note):
+        return f"{category} - {note.lstrip('- ')}"
+    return note or category
+
+
 # A ballot declared aloud and written by hand into the note: "p. Zemková - ZA". Capitals tell it
 # from ordinary text such as "podľa návrhu p. Špaka za ...".
 _DECLARED_BALLOT = r"[\s,–-]*\b(ZA|PROTI|ZDRZAL SA)\b"
@@ -267,7 +275,7 @@ def build_kosice_sessions_for_term(
         )
         pozn = " ".join(str(row.get("hlasovanie_poznamka") or "").split())
         kat = " ".join(str(row.get("hlasovanie_kategoria") or "").split())
-        vtitle = pozn or kat or f"Hlasovanie č. {vnum or vnum_raw}"
+        vtitle = _vote_title(pozn, kat) or f"Hlasovanie č. {vnum or vnum_raw}"
 
         vkey = f"{vnum_raw}|{bod_num}|{vtitle[:60]}"
         v_entry = s_entry["votes"][vkey]

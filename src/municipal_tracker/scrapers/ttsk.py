@@ -66,6 +66,10 @@ def _file_url(href: str | None) -> str | None:
     return f"{OSAM_HOST}/{href.lstrip('/')}"
 
 
+# Names of older minutes: "7.riadne ZTTSK - 07.11.2018-01.pdf"
+_MINUTES_RE = re.compile(r"\d+\. ?(?:riadne|mimoriadne|ustanovujúce) zttsk\b")
+
+
 def parse_session_detail_tree(
     detail_payload: dict[str, object],
 ) -> tuple[list[dict[str, object]], str | None, str | None]:
@@ -126,7 +130,9 @@ def parse_session_detail_tree(
                     continue
                 aname = str(att.get("name") or "").casefold()
                 url = _file_url(str(att["href"]))
-                if not minutes_url and ("zápisnic" in aname or "zapisnic" in aname):
+                if not minutes_url and (
+                    "zápisnic" in aname or "zapisnic" in aname or _MINUTES_RE.match(aname)
+                ):
                     minutes_url = url
                 elif not resolutions_url and "uznesen" in aname:
                     resolutions_url = url

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+from ..corrections import apply_corrections
 from ..models import CouncilorMeta, Jurisdiction, RawSession
 from ..processing import name_token_key
 
@@ -115,9 +116,8 @@ class BaseScraper(ABC):
                     stub.session_date or "no-date",
                 )
                 session = self.fetch_session(client, stub)
-                self._write_json(
-                    out_path, {**session.as_dict(), "parser_version": self.parser_version}
-                )
+                payload = apply_corrections(self.jurisdiction.slug, session.as_dict())
+                self._write_json(out_path, {**payload, "parser_version": self.parser_version})
                 counts["fetched"] += 1
                 counts["votes"] += len(session.votes)
 
