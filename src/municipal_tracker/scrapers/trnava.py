@@ -23,6 +23,13 @@ _SWORN_IN: dict[str, tuple[str, ...]] = {
     "2026-11-19": ("Patrik Ondrejech",),  # a substitute, vote 7 confirms the oath
 }
 
+# Files that the city put under the title of another document. A corrected link has a new address.
+_WRONG_FILES = {
+    # https://www.trnava.sk/zasadnutie/330 calls it the minutes of the constituent session of
+    # 19 November 2026, but it holds the minutes of the 24th session of 10 November 2026
+    "https://www.trnava.sk/download.dat?id=D594B73F0B4146A4904A97B1E367C758-205B003C444BC503DFF928CFA16F1078",
+}
+
 BASE_URL = "https://www.trnava.sk"
 LISTING_URL = f"{BASE_URL}/zasadnutia/msz"
 COUNCILORS_URL = f"{BASE_URL}/stranka/mestske-zastupitelstvo"
@@ -185,11 +192,14 @@ def _extract_first_download_url(
     panel = soup.find(id=re.compile(rf"--{tab_pattern}$", re.I))
     if not isinstance(panel, Tag):
         return None
-    links = panel.find_all("a", href=True)
+    links = [
+        (a.get_text(strip=True), urljoin(BASE_URL + "/", str(a["href"]).lstrip("/")))
+        for a in panel.find_all("a", href=True)
+    ]
+    links = [(text, url) for text, url in links if url not in _WRONG_FILES]
     if not links:
         return None
-    link = next((a for a in links if a.get_text(strip=True).startswith(label)), links[0])
-    return urljoin(BASE_URL + "/", str(link["href"]).lstrip("/"))
+    return next((url for text, url in links if text.startswith(label)), links[0][1])
 
 
 def _extract_video_url(soup: BeautifulSoup) -> str | None:
@@ -497,7 +507,7 @@ def parse_councilors_page(html_text: str, *, term_id: str) -> list[CouncilorMeta
 class TrnavaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo mesta Trnava (trnava.sk/zasadnutia/msz)."""
 
-    parser_version = 4
+    parser_version = 5
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         visited: set[str] = set()

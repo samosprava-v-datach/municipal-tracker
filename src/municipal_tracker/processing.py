@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import polars as pl
@@ -30,6 +31,24 @@ COUNCILOR_ALIASES: dict[str, dict[str, str]] = {
     },
     "presov": {"tkackova-zuzana": "Zuzana Tkáčová"},  # typo in vote 30 of 25 March 2021
     "zilina": {"filipova-jana": "Mgr. Jana Barčák Filipová"},
+}
+
+# Councils that write "Surname Firstname" in all ballots, and those that do so in their lists of
+# councilors too. The last word is the given name: no councilor there has two of them.
+SURNAME_FIRST_BALLOTS = {"bratislava", "nsk", "trnava"}
+SURNAME_FIRST_LISTS = {"bratislava", "nsk"}
+# "Hudáč Juraj, Ing.": only reports sorted by surname put these degrees behind the name
+SURNAME_FIRST_RE = re.compile(r",[^,]*\b(?:Bc|Ing|Mgr|doc|prof|[A-Za-z]{2,5}Dr)\.?$")
+# Shown names that cannot be read from the sources: name key -> name
+SHOWN_NAMES: dict[str, dict[str, str]] = {
+    # "Mag" is a part of the surname here, not a degree:
+    # https://www.bbsk.sk/storage/app/media/dokumenty/zastupite%C4%BEstvo/oznamenia-verejnych-funkcionarov/2025/2025-mag-fodor.pdf
+    "bbsk": {"eniko-fodor": "Enikö Mag Fodor"},
+    # Degrees that TITLES_RE does not know. Adding them there would change the keys of these people.
+    "psk": {"artd-bochna-juraj": "Juraj Bochňa"},
+    "tsk": {"bakova-efogebcog-zuzana": "Zuzana Baková"},
+    # A typo in the list of councilors, all ballots have "Árpád"
+    "ttsk": {"arpad-ersek": "Árpád Érsek"},
 }
 
 
@@ -124,6 +143,45 @@ def name_token_key(name: str) -> str:
     return "-".join(tokens) if tokens else slugify(name)
 
 
+def _plain_name(name: str, *, surname_first: bool) -> str:
+    """Return "Firstname Surname" without degrees."""
+    words = re.sub(r"[,;.]", " ", TITLES_RE.sub(" ", name)).split()
+    if surname_first:
+        words = [*words[-1:], *words[:-1]]
+    return " ".join(words) or name
+
+
+def _shown_names(slug: str, sessions: list[dict], listed: list[str]) -> dict[str, str]:
+    """Choose one form of the name for each person of a council: name key -> name.
+
+    `listed` holds the names in councilors.json. They come first, then the most frequent spelling
+    in the ballots. Degrees are left out, because the sources state them only sometimes, change
+    them over the years and attach some to the wrong person.
+    """
+    ballots: dict[str, Counter[str]] = defaultdict(Counter)
+    for s in sessions:
+        for v in s.get("votes") or []:
+            names = [str(r.get("councilor_name") or "").strip() for r in v["records"]]
+            by_surname = sum(bool(SURNAME_FIRST_RE.search(n)) for n in names)
+            surname_first = slug in SURNAME_FIRST_BALLOTS or by_surname * 2 > len(names)
+            for name in filter(None, names):
+                ballots[name_token_key(name)][_plain_name(name, surname_first=surname_first)] += 1
+
+    official: dict[str, set[str]] = defaultdict(set)
+    for name in listed:
+        plain = _plain_name(name, surname_first=slug in SURNAME_FIRST_LISTS)
+        official[name_token_key(name)].add(plain)
+
+    shown = {
+        key: max(
+            official.get(key) or counts,
+            key=lambda n: (counts[n], sum(not ch.isascii() for ch in n), n),
+        )
+        for key, counts in ballots.items()
+    }
+    return shown | SHOWN_NAMES.get(slug, {})
+
+
 def _known_groups(slug: str) -> dict[tuple[str, str], str]:
     return {
         (name_token_key(name), term): group
@@ -165,13 +223,13 @@ def _drop_records_before_oath(slug: str, sessions: list[dict]) -> None:
 
 
 def _load_councilor_lookup(raw_dir: Path) -> dict[tuple[str, str | None], dict[str, str | None]]:
-    """Index councilors.json by (name key, term); the None term holds the most recent entry."""
+    """Index councilors.json by (name key, term)."""
     path = raw_dir / "councilors.json"
     if not path.exists():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))
     lookup: dict[tuple[str, str | None], dict[str, str | None]] = {}
-    for c in sorted(data.get("councilors", []), key=lambda c: c.get("term_id") or ""):
+    for c in data.get("councilors", []):
         full_name = str(c.get("full_name") or "").strip()
         if not full_name:
             continue
@@ -181,9 +239,7 @@ def _load_councilor_lookup(raw_dir: Path) -> dict[tuple[str, str | None], dict[s
             "email": c.get("email"),
             "source_url": c.get("source_url"),
         }
-        key = name_token_key(full_name)
-        lookup[key, c.get("term_id")] = entry
-        lookup[key, None] = entry
+        lookup[name_token_key(full_name), c.get("term_id")] = entry
     return lookup
 
 
@@ -265,13 +321,22 @@ def _write_jsonl(path: Path, df: pl.DataFrame) -> None:
     df.write_ndjson(path)
 
 
-def load_sessions(slug: str, raw_dir: Path) -> list[dict]:
-    """Load the collected sessions, with one name per person and with derived absences."""
+def _read_sessions(slug: str, raw_dir: Path) -> list[dict]:
     files = sorted((raw_dir / "sessions").glob("*.json"))
     sessions = [json.loads(f.read_text(encoding="utf-8")) for f in files]
     _apply_aliases(slug, sessions)
+    return sessions
+
+
+def _correct_absences(slug: str, sessions: list[dict]) -> None:
     _add_whole_session_absences(sessions)
     _drop_records_before_oath(slug, sessions)
+
+
+def load_sessions(slug: str, raw_dir: Path) -> list[dict]:
+    """Load the collected sessions, with one name key per person and with derived absences."""
+    sessions = _read_sessions(slug, raw_dir)
+    _correct_absences(slug, sessions)
     return sessions
 
 
@@ -296,7 +361,12 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
     councilor_vote_rows: list[dict[str, object]] = []
     warnings_count = 0
 
-    sessions = load_sessions(slug, raw_dir)
+    sessions = _read_sessions(slug, raw_dir)
+    # Before the derived absences: they copy names between votes with a different word order
+    shown_names = _shown_names(
+        slug, sessions, [str(c["full_name"]) for c in councilor_lookup.values()]
+    )
+    _correct_absences(slug, sessions)
 
     for sdata in sessions:
         votes = sdata.get("votes") or []
@@ -376,10 +446,6 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
                     continue
                 ckey = name_token_key(raw_name)
                 term_meta = councilor_lookup.get((ckey, term_id))
-                meta = term_meta or councilor_lookup.get((ckey, None))
-                display_name = (
-                    str(meta["full_name"]) if meta and meta.get("full_name") else raw_name
-                )
                 # Clubs change between terms, so only the entry of this term counts
                 group = known_groups.get((ckey, term_id)) or str(
                     (term_meta or {}).get("group") or UNKNOWN_GROUP
@@ -402,7 +468,7 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
                         "resolutions_url": sdata.get("resolutions_url"),
                         "vote_source_url": vote_url,
                         "councilor_key": ckey,
-                        "councilor_name": display_name,
+                        "councilor_name": shown_names[ckey],
                         "group": group,
                         "status": status,
                     }
