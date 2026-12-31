@@ -442,3 +442,31 @@ def test_comparison_uses_the_newest_term_with_at_least_five_sessions(tmp_path: P
 
     assert compared_term(new_sessions=4) == "2022-2026"
     assert compared_term(new_sessions=5) == "2026-2030"
+
+
+def test_councils_are_ranked_over_the_newest_term_that_all_have_reached(tmp_path: Path) -> None:
+    def build(new_sessions: dict[str, int]) -> tuple[str, dict[str, tuple[str, float]]]:
+        for slug, count in new_sessions.items():
+            for number in range(1, 6 + count):
+                # Everybody votes in the old term, one of two is absent in the new one
+                new = number > 5
+                statuses = ["ZA", "NEPRITOMNY" if new else "ZA"]
+                voters = dict(zip(["Jana Nová", "Peter Starý"], statuses))
+                term = "2026-2030" if new else "2022-2026"
+                write_session(tmp_path / "raw" / slug, number, term, voters)
+            process_jurisdiction(slug, tmp_path / "raw", tmp_path / "processed")
+        index = build_site_data(tmp_path / "processed", tmp_path / "site")
+        summaries = {j["slug"]: j["summary"] for j in index["jurisdictions"] if j["has_data"]}
+        return index["common_term_id"], {
+            slug: (s["compare_term_id"], s["common_median_participation"])
+            for slug, s in summaries.items()
+        }
+
+    assert build({"bsk": 5, "nitra": 4}) == (
+        "2022-2026",
+        {"bsk": ("2026-2030", 1.0), "nitra": ("2022-2026", 1.0)},
+    )
+    assert build({"bsk": 5, "nitra": 5}) == (
+        "2026-2030",
+        {"bsk": ("2026-2030", 0.5), "nitra": ("2026-2030", 0.5)},
+    )

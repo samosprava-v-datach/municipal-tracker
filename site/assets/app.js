@@ -41,6 +41,7 @@ const TOPICS = ["rozpočet", "parkovanie", "doprava", "plat", "dotácie", "nájo
 
 const state = {
   jurisdictions: [],
+  commonTermId: null,
   place: null,
   terms: [],
   termId: null,
@@ -87,17 +88,19 @@ function placeRow(j) {
   }>${barRow({
     name: placeName(j),
     note: isStale(j) ? `Údaje z ${formatUpdated(j.summary.last_updated_utc)}` : "",
-    rate: j.summary.median_participation,
+    rate: j.summary.common_median_participation,
   })}</a></li>`;
 }
 
 function placesNote() {
-  const terms = [
-    ...new Set(state.jurisdictions.filter((j) => j.has_data).map((j) => j.summary.compare_term_id)),
-  ];
-  return `V zozname je účasť typického poslanca v období ${terms
-    .map(formatTerm)
-    .join(", ")}.`;
+  const newer = state.jurisdictions.some(
+    (j) => j.has_data && j.summary.compare_term_id !== state.commonTermId,
+  );
+  return `V zozname je účasť typického poslanca v období ${formatTerm(state.commonTermId)}.${
+    newer
+      ? " Obdobie je pre všetkých rovnaké, aby sa dali porovnať. Stránka mesta alebo kraja už môže ukazovať novšie."
+      : ""
+  }`;
 }
 
 function renderHome() {
@@ -109,7 +112,7 @@ function renderHome() {
 }
 
 function renderComparison() {
-  const rate = (j) => j.summary.median_participation;
+  const rate = (j) => j.summary.common_median_participation;
   $("compareNote").textContent = `${placesNote()} Najvyššia je hore.`;
   $("compareList").innerHTML = state.jurisdictions
     .filter((j) => j.has_data)
@@ -764,6 +767,7 @@ async function init() {
   try {
     const index = await fetchJson(`${DATA_ROOT}/jurisdictions.json`);
     state.jurisdictions = index.jurisdictions;
+    state.commonTermId = index.common_term_id;
     state.place = state.jurisdictions.find((j) => j.slug === getParam("city")) || null;
     if (state.place) {
       wireEvents();
