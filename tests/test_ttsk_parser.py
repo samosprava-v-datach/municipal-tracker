@@ -78,6 +78,10 @@ def test_parse_session_detail_tree_extracts_votes_materials_and_attachments() ->
     assert minutes_url == "https://osam.trnava-vuc.sk/OSamApi/fileDownloadDZ/zap-1"
     assert resolutions_url == "https://osam.trnava-vuc.sk/OSamApi/fileDownloadDZ/uzn-1"
 
+    # Older minutes do not say so in the name
+    detail["children"][1]["children"][0]["name"] = "7.riadne ZTTSK - 07.11.2018-01.pdf"
+    assert parse_session_detail_tree(detail)[1:] == (minutes_url, resolutions_url)
+
 
 def test_parse_vote_records_and_councilors() -> None:
     payload = {
