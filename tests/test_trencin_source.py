@@ -91,3 +91,33 @@ def test_elected_but_unsworn_councilors_are_not_absent_at_the_constituent_sessio
 ) -> None:
     title = "Zasadnutie Mestského zastupiteľstva - ustanovujúce"
     assert _absent(tmp_path, title) == {}
+
+
+def test_votes_before_a_late_oath_are_not_absences(tmp_path: Path) -> None:
+    # On 18 November 2026 Mišáková took the oath after vote 5; Baco was a member all the time.
+    ballots = (
+        ("Mgr. Jozef Bakoš",),
+        ("Mgr. Jozef Bakoš", "Mgr. Miloslav Baco", "Mgr. Zuzana Mišáková"),
+        ("Mgr. Jozef Bakoš", "Mgr. Miloslav Baco"),
+    )
+    lines = "\n".join(
+        f"Číslo hlasovania: {number}\nNávrh\n"
+        "Poslanci mestského zastupiteľstva hlasovali nasledovne:\n"
+        f"Za: {len(names)}\nNávrh bol schválený.\nZa:\n" + "\n".join(names)
+        for number, names in enumerate(ballots, start=1)
+    )
+    voting = _pdf(lines)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/Hlasovanie-MsZ.pdf":
+            return httpx.Response(200, content=voting)
+        return httpx.Response(200, text='<a href="/Hlasovanie-MsZ.pdf">Hlasovanie</a>')
+
+    title = "Zasadnutie Mestského zastupiteľstva - ustanovujúce"
+    stub = SessionStub("1", title, "2026-11-18", "https://trencin.sk/detail")
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        session = TrencinScraper(get_jurisdiction("trencin"), tmp_path).fetch_session(client, stub)
+    absent = [
+        {r.councilor_name for r in v.records if r.status == "NEPRITOMNY"} for v in session.votes
+    ]
+    assert absent == [{"Mgr. Miloslav Baco"}, set(), {"Mgr. Zuzana Mišáková"}]

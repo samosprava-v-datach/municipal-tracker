@@ -17,6 +17,7 @@ from .pdf_voting import (
     parse_slovak_voting_pdfs,
 )
 from .trnava import infer_municipal_term
+from .tsk import drop_absences_before_oath
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ _EXCUSED_RE = re.compile(
     re.I | re.M,
 )
 _TITLE_BEFORE_NAME_RE = re.compile(r"\b(?:Mgr|Ing|Bc|[A-Z][A-Za-z]*Dr|doc|prof)\b")
+# Councilors who took the oath later in the constituent session, according to its minutes.
+_SWORN_IN: dict[str, tuple[str, ...]] = {
+    "2026-11-18": ("Mgr. Zuzana Mišáková",),
+}
 
 
 def parse_trencin_listing(html_text: str, *, min_date: str = "2022-11-01") -> list[SessionStub]:
@@ -152,7 +157,7 @@ def parse_trencin_councilors(html_text: str) -> list[CouncilorMeta]:
 class TrencinScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Trenčíne (trencin.sk HTML + voting PDFs)."""
 
-    parser_version = 4
+    parser_version = 5
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         resp = client.get(LISTING_URL)
@@ -182,6 +187,7 @@ class TrencinScraper(BaseScraper):
                 session_id=stub.session_id,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
+            drop_absences_before_oath(votes, _SWORN_IN.get(stub.session_date or "", ()))
             attendance_url = find_attendance_pdf_url(resp.text)
             # Those absent from the constituent session have not taken the oath of office yet.
             if attendance_url and "ustanovujúce" not in stub.title.casefold():
