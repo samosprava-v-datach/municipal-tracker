@@ -36,8 +36,12 @@ _UNCLEAR: tuple[VoteStatus, str] = (
 _STATED_IN_MINUTES: dict[tuple[str, str], dict[str, dict[str, range | tuple[int, ...]]]] = {
     # https://zastupitelstvo.bratislavskykraj.sk/d/782CFBD2063D532E/
     ("2017-2022", "21"): {
-        # Asked for help during the vote, because the system did not take his ballot
-        "not_voting": {"Juraj Pátek": (4,)},
+        # Spoke during or right after the vote about trouble with the system
+        "not_voting": {
+            "Juraj Pátek": (4,),
+            "Martin Chren": (2,),
+            "Marian Greksa": (3,),
+        },
     },
     # https://zastupitelstvo.bratislavskykraj.sk/d/314D2A7695C4CA82/
     ("2017-2022", "22"): {
