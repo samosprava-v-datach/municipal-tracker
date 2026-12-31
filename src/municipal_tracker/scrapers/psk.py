@@ -27,6 +27,9 @@ _TOTALS: dict[str, VoteStatus] = {
     "voters_not_voting": "NEHLASOVAL",
 }
 
+# The portal keeps an entry with this title, and even ballots, for a session without a quorum.
+_NO_VOTE_RE = re.compile(r"neuskutočnilo\s+sa\s+žiadne\s+hlasovanie", re.I)
+
 _VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "za": ("ZA", "Za"),
     "proti": ("PROTI", "Proti"),
@@ -131,6 +134,8 @@ def parse_psk_ballots(
             title = f"{topic} — {comment}" if topic else comment
         else:
             title = topic or f"Hlasovanie č. {vnum}"
+        if _NO_VOTE_RE.search(title):
+            continue
 
         vote_id = f"{jurisdiction_slug}-{session_id}-{vid_raw}"
         records: list[CouncilorVote] = []
@@ -183,7 +188,7 @@ def parse_psk_ballots(
 class PskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Prešovského samosprávneho kraja (psk.sk WP REST API)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -214,8 +219,6 @@ class PskScraper(BaseScraper):
                 tb = " ".join(str(row.get("title_before") or "").split())
                 full_name = f"{tb} {display}".strip() if tb else display
                 club = normalize_psk_club(str(row.get("parliamentary_club") or ""))
-                region = " ".join(str(row.get("region") or "").split()) or None
-                group = club or (f"Okres {region}" if region else None)
                 pf = str(row.get("election_period_from") or "").strip()
                 pt = str(row.get("election_period_to") or "").strip()
                 term_id = f"{pf}-{pt}" if pf and pt else None
@@ -227,7 +230,7 @@ class PskScraper(BaseScraper):
                     CouncilorMeta(
                         councilor_id=str(row.get("id") or full_name),
                         full_name=full_name,
-                        group=group,
+                        group=club,
                         email=str(row.get("email") or "").strip() or None,
                         term_id=term_id,
                         source_url=str(row.get("url") or "").strip() or None,

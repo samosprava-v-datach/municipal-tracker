@@ -101,6 +101,17 @@ def test_warns_about_votes_published_without_names(portal) -> None:
     assert session.warnings == ["Session 2025-18: 41 votes listed, only 1 with names"]
 
 
+def test_a_session_without_a_quorum_has_no_votes(portal) -> None:
+    # 4 August 2026: the portal lists ballots although nobody voted
+    title = "Zasadnutie nebolo uznášaniaschopné, neuskutočnilo sa žiadne hlasovanie."
+    ballots = [{**row, "voting_topic_text": title} for row in _ballots(1, ["ZA", "NEHLASOVAL(A)"])]
+    scraper, client = portal([_sitting(32, "2026-08-04", 0)], ballots)
+
+    session = scraper.fetch_session(client, scraper.discover_sessions(client)[0])
+
+    assert (session.votes, session.warnings) == ([], [])
+
+
 def test_warns_when_names_do_not_match_the_printed_totals(portal) -> None:
     ballots = _ballots(1, ["ZA", "NEHLASOVAL(A)"], voters_aye=0, voters_not_voting=2)
     scraper, client = portal([_sitting(32, "2026-08-04", 0)], ballots)

@@ -33,6 +33,38 @@ COUNCILOR_ALIASES: dict[str, dict[str, str]] = {
 }
 
 
+# Groups that the source no longer states: term -> group -> people. The page of the councilors of
+# Trnava has only the current districts. Results of 2022: https://www.trnava.sk/aktualita/12171/
+COUNCILOR_GROUPS: dict[str, dict[str, dict[str, str]]] = {
+    "trnava": {
+        "2022-2026": {
+            "Volebný obvod č. 1: Trnava – stred": (
+                "Branislav Baroš, Katarína Ďurková, Milan Sokolovský, Marcel Krajčo, Juraj Novota"
+            ),
+            "Volebný obvod č. 2: Trnava – západ": (
+                "Matej Lančarič, Tibor Pekarčík, Gabriela Cabanová, Andrej Farkaš, Martin Uhlík, "
+                "Ivan Kopčík, Marián Schwarz"
+            ),
+            # Pavol Hluchý took the seat of Marek Neštický
+            "Volebný obvod č. 3: Trnava – sever": (
+                "Vladimír Ekhardt, Marek Neštický, Branislav Kramár, Ľubica Horváthová, "
+                "Juraj Baďura, Juraj Fuzák, Richard Sládek, Pavol Hluchý"
+            ),
+            "Volebný obvod č. 4: Trnava – východ": (
+                "Eva Nemčovská, Dušan Zaťko, Šimon Štefunko, Marián Galbavý, Ondrej Štefánik, "
+                "Jozef Šúst"
+            ),
+            "Volebný obvod č. 5 Trnava – juh": (
+                "Tatiana Vavrová, Rastislav Mráz, Stanislav Hric, Miloš Krištofík, Jaroslav Holeček"
+            ),
+            "Volebný obvod č. 6 Trnava – Modranka": "Juraj Šarmír",
+        }
+    }
+}
+# Bullets of symbol fonts have codes that no other font can show
+SYMBOL_FONT_RE = re.compile("[\uf000-\uf8ff]")
+
+
 def strip_diacritics(value: str) -> str:
     nfkd = unicodedata.normalize("NFKD", value)
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
@@ -50,6 +82,15 @@ def name_token_key(name: str) -> str:
     cleaned = strip_diacritics(cleaned).casefold()
     tokens = sorted(re.findall(r"[a-z]+", cleaned))
     return "-".join(tokens) if tokens else slugify(name)
+
+
+def _known_groups(slug: str) -> dict[tuple[str, str], str]:
+    return {
+        (name_token_key(name), term): group
+        for term, groups in COUNCILOR_GROUPS.get(slug, {}).items()
+        for group, names in groups.items()
+        for name in names.split(", ")
+    }
 
 
 def _apply_aliases(slug: str, sessions: list[dict]) -> None:
@@ -188,6 +229,7 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
     out_dir.mkdir(parents=True, exist_ok=True)
 
     councilor_lookup = _load_councilor_lookup(raw_dir)
+    known_groups = _known_groups(slug)
 
     session_rows: list[dict[str, object]] = []
     vote_rows: list[dict[str, object]] = []
@@ -231,8 +273,10 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
                     status_counts[st] += 1
 
             vote_id = str(v["vote_id"])
-            vote_title = str(v.get("title") or "")
+            vote_title = SYMBOL_FONT_RE.sub("•", str(v.get("title") or ""))
             agenda_item = v.get("agenda_item")
+            if agenda_item:
+                agenda_item = SYMBOL_FONT_RE.sub("•", agenda_item)
             material_url = v.get("material_url")
             vote_url = str(v.get("source_url") or session_url)
             vote_number = int(v.get("vote_number") or 0)
@@ -277,7 +321,9 @@ def process_jurisdiction(slug: str, raw_root: Path, processed_root: Path) -> dic
                     str(meta["full_name"]) if meta and meta.get("full_name") else raw_name
                 )
                 # Clubs change between terms, so only the entry of this term counts
-                group = str((term_meta or {}).get("group") or UNKNOWN_GROUP)
+                group = known_groups.get((ckey, term_id)) or str(
+                    (term_meta or {}).get("group") or UNKNOWN_GROUP
+                )
                 status = str(rec.get("status") or "NEPRITOMNY")
 
                 councilor_vote_rows.append(

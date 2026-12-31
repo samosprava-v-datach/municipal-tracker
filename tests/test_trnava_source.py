@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import httpx
 import pymupdf
 
+from municipal_tracker.registry import get_jurisdiction
 from municipal_tracker.scrapers.base import SessionStub
-from municipal_tracker.scrapers.trnava import parse_grid_pdf, parse_session_page
+from municipal_tracker.scrapers.trnava import TrnavaScraper, parse_grid_pdf, parse_session_page
 
 SURNAMES = ["Baroš", "Hric", "Mráz"]
 FONT = pymupdf.Font("helv").buffer
@@ -82,6 +84,18 @@ def session_votes(*cards: tuple[int, str, str]) -> list[tuple[int, str]]:
     html = "<h3>1.1 Bod</h3>" + "".join(vote_card(*card) for card in cards)
     stub = SessionStub("329", "24. riadne zasadnutie", "2026-11-10", "https://www.trnava.sk/x")
     return [(v.vote_number, v.vote_id) for v in parse_session_page(html, stub).votes]
+
+
+def test_a_substitute_is_not_absent_before_the_oath(tmp_path) -> None:
+    ballots = ["Chýbal(a)", "Za", "Chýbal(a)"]
+    html = "<h3>1.1 Bod</h3>" + "".join(
+        vote_card(n, f"Uznesenie {n}", b).replace("Fuzák Juraj", "Ondrejech Patrik")
+        for n, b in enumerate(ballots)
+    )
+    client = httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, text=html)))
+    stub = SessionStub("330", "Ustanovujúce", "2026-11-19", "https://www.trnava.sk/x")
+    session = TrnavaScraper(get_jurisdiction("trnava"), tmp_path).fetch_session(client, stub)
+    assert [[r.status for r in v.records] for v in session.votes] == [[], ["ZA"], ["NEPRITOMNY"]]
 
 
 def test_session_imported_twice_is_counted_once() -> None:

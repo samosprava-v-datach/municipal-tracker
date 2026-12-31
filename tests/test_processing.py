@@ -29,7 +29,7 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
                     {
                         "councilor_id": "juraj-fuzak",
                         "full_name": "Juraj Fuzák",
-                        "group": "Volebný obvod č. 1: Trnava – stred",
+                        "group": "Volebný obvod č. 3: Trnava – sever",
                         "email": "juraj.fuzak@trnava.sk",
                         "term_id": "2022-2026",
                     }
@@ -113,7 +113,7 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
     by_name_0 = {c["councilor_name"]: c for c in ov_abs0["councilors"]}
 
     # Matched district + clean display name from councilors.json
-    assert by_name_0n["Juraj Fuzák"]["group"] == "Volebný obvod č. 1: Trnava – stred"
+    assert by_name_0n["Juraj Fuzák"]["group"] == "Volebný obvod č. 3: Trnava – sever"
     assert by_name_0n["Juraj Fuzák"]["participation_rate"] == 1.0
 
     # Kramár: 1 NEHLASOVAL + 1 NEPRITOMNY -> 0.0 under abs0n, 0.5 under abs0
@@ -297,6 +297,21 @@ def test_group_comes_from_the_term_of_the_vote(tmp_path: Path) -> None:
     assert rows["2026-2030", "Jana Nová"]["group"] == "Klub B"
     # A club of another term is not reported for a term without club data
     assert rows["2018-2022", "Jana Nová"]["group"] == UNKNOWN_GROUP
+
+
+def test_districts_of_trnava_come_from_the_election_of_the_term(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "trnava"
+    for number, term in enumerate(("2022-2026", "2026-2030"), start=1):
+        write_session(raw_dir, number, term, {"Neštický Marek": "ZA"})
+    entries = [
+        {"full_name": "Marek Neštický", "group": "Volebný obvod č. 2: Trnava – západ", "term_id": t}
+        for t in ("2022-2026", "2026-2030")
+    ]
+    (raw_dir / "councilors.json").write_text(json.dumps({"councilors": entries}), encoding="utf-8")
+    process_jurisdiction("trnava", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "trnava")
+    assert rows["2022-2026", "Marek Neštický"]["group"] == "Volebný obvod č. 3: Trnava – sever"
+    assert rows["2026-2030", "Marek Neštický"]["group"] == "Volebný obvod č. 2: Trnava – západ"
 
 
 def test_vote_under_a_misspelled_name_replaces_the_derived_absence(tmp_path: Path) -> None:

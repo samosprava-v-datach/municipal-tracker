@@ -14,8 +14,14 @@ from bs4 import BeautifulSoup, Tag
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
 from .base import BaseScraper, SessionStub
+from .tsk import drop_absences_before_oath
 
 logger = logging.getLogger(__name__)
+
+# Councilors who took the oath during a session. The portal lists them as absent before it.
+_SWORN_IN: dict[str, tuple[str, ...]] = {
+    "2026-11-19": ("Patrik Ondrejech",),  # a substitute, vote 7 confirms the oath
+}
 
 BASE_URL = "https://www.trnava.sk"
 LISTING_URL = f"{BASE_URL}/zasadnutia/msz"
@@ -491,7 +497,7 @@ def parse_councilors_page(html_text: str, *, term_id: str) -> list[CouncilorMeta
 class TrnavaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo mesta Trnava (trnava.sk/zasadnutia/msz)."""
 
-    parser_version = 3
+    parser_version = 4
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         visited: set[str] = set()
@@ -527,6 +533,7 @@ class TrnavaScraper(BaseScraper):
             stub,
             jurisdiction_slug=self.jurisdiction.slug,
         )
+        drop_absences_before_oath(session.votes, _SWORN_IN.get(session.session_date or "", ()))
         grid_url = _extract_first_download_url(BeautifulSoup(resp.text, "lxml"), "hlasovanie")
         if session.votes or not grid_url:
             return session
