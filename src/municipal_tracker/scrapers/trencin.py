@@ -87,7 +87,8 @@ def parse_trencin_session_links(
             "zápisnic" in label or "zapisnic" in label or "zapisnic" in low_href
         ):
             minutes_pdf = href
-        elif not resolutions_pdf and ("uzneseni" in label or "uzneseni" in low_href):
+        # Materials of agenda items ("bod-13-Navrh-na-zmenu-uznesenia") also name resolutions.
+        elif not resolutions_pdf and low_href.rsplit("/", 1)[-1].startswith("uznesenia"):
             resolutions_pdf = href
 
     return voting_pdfs, minutes_pdf, resolutions_pdf
@@ -157,7 +158,7 @@ def parse_trencin_councilors(html_text: str) -> list[CouncilorMeta]:
 class TrencinScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Trenčíne (trencin.sk HTML + voting PDFs)."""
 
-    parser_version = 5
+    parser_version = 6
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         resp = client.get(LISTING_URL)
