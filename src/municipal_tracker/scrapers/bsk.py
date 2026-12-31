@@ -24,6 +24,53 @@ _VOTE_VALUE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "not_voting": ("NEHLASOVAL", "Nehlasoval"),
     "missing": ("NEPRITOMNY", "Neprítomný"),
 }
+# For councilors without a ballot when the record tells neither who was absent nor who did not vote
+_UNCLEAR: tuple[VoteStatus, str] = (
+    "NEHLASOVAL",
+    "Nehlasoval alebo neprítomný (záznam to nerozlišuje)",
+)
+
+# What the minutes say about councilors without a ballot in the online sessions of 2020 and 2021,
+# whose record names only those who voted: (term, session) -> ballot value -> name -> vote numbers.
+# "unclear" is for people whom the printed totals make absent although the minutes contradict it.
+_STATED_IN_MINUTES: dict[tuple[str, str], dict[str, dict[str, range | tuple[int, ...]]]] = {
+    # https://zastupitelstvo.bratislavskykraj.sk/d/782CFBD2063D532E/
+    ("2017-2022", "21"): {
+        # Asked for help during the vote, because the system did not take his ballot
+        "not_voting": {"Juraj Pátek": (4,)},
+    },
+    # https://zastupitelstvo.bratislavskykraj.sk/d/314D2A7695C4CA82/
+    ("2017-2022", "22"): {
+        "missing": {
+            "Juraj Pátek": range(1, 18),
+            "Zuzana Rattajová": range(1, 18),
+            # Excused until she joins; the totals show that she was still absent in vote 6
+            "Katarína Augustinič": range(1, 7),
+        },
+        # The chair saw him on the screen most of the time, he said he was too slow for the votes
+        "unclear": {"Dušan Pekár": (5, 6, 16)},
+    },
+    # https://zastupitelstvo.bratislavskykraj.sk/d/FBB20B5D048C2DED/
+    ("2017-2022", "23"): {
+        "missing": {"JUDr. Štefan Gašparovič": range(1, 29)},
+        # Spoke during the vote, because the system did not take their ballots
+        "not_voting": {
+            "Ivan Patoprstý": (1, 2, 3),
+            "Mgr. Oliver Solga": (1, 2),
+            "Ing. Zuzana Schwartzová": (2, 3),
+            "Juraj Pátek": (2, 3),
+            "Lýdia Ovečková": (2,),
+            "Peter Buzáš": (3,),
+        },
+    },
+    # https://zastupitelstvo.bratislavskykraj.sk/d/13679B5F43486D9F/
+    ("2017-2022", "24"): {
+        # Excused until she joins, which she did before vote 5
+        "missing": {"Jana Hrehorová": range(1, 5)},
+        # Asked during the vote why the system did not take his ballot
+        "not_voting": {"Juraj Pátek": (6,)},
+    },
+}
 
 _RESULT_MAP: dict[str, str] = {
     "accepted": "PRIJATE",
@@ -45,6 +92,67 @@ def _session_id_from_url(identifier: str, fallback: str) -> str:
     path = urlparse(identifier).path.strip("/")
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", path).strip("-")
     return slug or fallback
+
+
+def _is_council_meeting(meeting: dict[str, object]) -> bool:
+    """Tell the main regional council from its committees and commissions."""
+    body_type = str(meeting.get("body_type") or "").casefold()
+    body_name = str(meeting.get("body_name") or "").casefold()
+    return (
+        body_type in {"", "council", "assembly", "zastupitelstvo"}
+        or "zastupiteľstvo" in body_name
+        or "zastupitelstvo" in body_name
+    )
+
+
+def _ballot_names(ballots: list[dict[str, object]]) -> list[str]:
+    names = (" ".join(str(b.get("person_name") or "").split()) for b in ballots)
+    return [name for name in names if name]
+
+
+def _roster_around(date: str, full_rosters: list[tuple[str, list[str]]]) -> list[str]:
+    """Return the councilors of a session, or nothing when they changed around it.
+
+    `full_rosters` holds the date and the names of every vote that lists all councilors, by date.
+    """
+    before = [names for d, names in full_rosters if d < date]
+    after = [names for d, names in full_rosters if d > date]
+    if before and after and set(before[-1]) == set(after[0]):
+        return before[-1]
+    return []
+
+
+def _missing_ballots(
+    vote: dict[str, object],
+    named: set[str],
+    roster: list[str],
+    stated: dict[str, str],
+) -> list[CouncilorVote]:
+    """Return a record for every councilor of the roster whom the vote does not name.
+
+    `stated` holds what the minutes say about some of them. For the others the printed totals
+    decide, but only when they leave a single possibility.
+    """
+    rest = [name for name in roster if name not in named]
+    known = {name: stated[name] for name in rest if name in stated}
+    values = list(known.values())
+
+    present, absent, not_voting = (
+        int(vote.get(key) or 0) for key in ("present_count", "missing_count", "not_voting_count")
+    )
+    others = _UNCLEAR
+    # Some votes print 0 present although dozens voted
+    if present == len(named) + not_voting and present + absent == len(roster):
+        if not_voting <= values.count("not_voting"):
+            others = _VOTE_VALUE_MAP["missing"]
+        elif absent <= values.count("missing"):
+            others = _VOTE_VALUE_MAP["not_voting"]
+
+    out = []
+    for name in rest:
+        status, raw = _VOTE_VALUE_MAP.get(known[name], _UNCLEAR) if name in known else others
+        out.append(CouncilorVote(councilor_name=name, status=status, raw_status=raw))
+    return out
 
 
 def parse_bsk_councilors(rows: list[dict[str, object]], *, period: str) -> list[CouncilorMeta]:
@@ -104,7 +212,9 @@ def build_bsk_sessions_for_period(
         if not oid or not url:
             continue
         if dtype == "minutes" and otype == "meeting" and oid not in minutes_by_meeting:
-            minutes_by_meeting[oid] = url
+            # The record of the election commission has the same type as the minutes
+            if "volebnej komisie" not in str(doc.get("title") or "").casefold():
+                minutes_by_meeting[oid] = url
         elif dtype == "main_material" and otype == "agenda_item" and oid not in material_by_agenda:
             material_by_agenda[oid] = url
 
@@ -122,14 +232,21 @@ def build_bsk_sessions_for_period(
         if mid:
             votes_by_meeting[mid].append(v)
 
+    # Every council vote that names all councilors, by date
+    full_rosters: list[tuple[str, list[str]]] = []
+    for m in meetings:
+        if not _is_council_meeting(m):
+            continue
+        for v in votes_by_meeting.get(str(m.get("identifier") or m.get("url") or ""), []):
+            names = _ballot_names(ballots_by_vote.get(str(v.get("identifier") or ""), []))
+            if len(names) == v.get("deputies_total"):
+                full_rosters.append((str(m.get("date") or "")[:10], names))
+    full_rosters.sort(key=lambda r: r[0])
+
     assembled: dict[str, tuple[SessionStub, RawSession]] = {}
     for idx_m, m in enumerate(meetings, start=1):
-        # Keep only main regional council meetings (skip committees/commissions if present)
-        body_type = str(m.get("body_type") or "").casefold()
-        body_name = str(m.get("body_name") or "").casefold()
-        if body_type and body_type not in {"council", "assembly", "zastupitelstvo"}:
-            if "zastupiteľstvo" not in body_name and "zastupitelstvo" not in body_name:
-                continue
+        if not _is_council_meeting(m):
+            continue
 
         mid = str(m.get("identifier") or m.get("url") or "")
         if not mid:
@@ -143,6 +260,9 @@ def build_bsk_sessions_for_period(
 
         raw_votes: list[RawVote] = []
         warnings: list[str] = []
+        roster = _roster_around(sdate or "", full_rosters)
+        stated = _STATED_IN_MINUTES.get((period, snum or ""), {})
+        unclear_ballots = 0
         meeting_votes = votes_by_meeting.get(mid, [])
         for v_idx, v in enumerate(meeting_votes, start=1):
             vid_urn = str(v.get("identifier") or "")
@@ -155,7 +275,8 @@ def build_bsk_sessions_for_period(
             material_url = material_by_agenda.get(aid)
 
             records: list[CouncilorVote] = []
-            for b in ballots_by_vote.get(vid_urn, []):
+            ballots_of_vote = ballots_by_vote.get(vid_urn, [])
+            for b in ballots_of_vote:
                 pname = " ".join(str(b.get("person_name") or "").split())
                 if not pname:
                     continue
@@ -172,6 +293,23 @@ def build_bsk_sessions_for_period(
             if not records:
                 continue
 
+            named = set(_ballot_names(ballots_of_vote))
+            if len(named) < int(v.get("deputies_total") or 0):
+                if named <= set(roster):
+                    stated_now = {
+                        name: value
+                        for value, people in stated.items()
+                        for name, numbers in people.items()
+                        if v_idx in numbers
+                    }
+                    added = _missing_ballots(v, named, roster, stated_now)
+                    unclear_ballots += sum(r.raw_status == _UNCLEAR[1] for r in added)
+                    records.extend(added)
+                else:
+                    warnings.append(
+                        f"Vote {vote_id}: names {len(named)} of {v['deputies_total']} councilors"
+                    )
+
             res_raw = str(v.get("result") or "").strip().casefold()
             result = _RESULT_MAP.get(res_raw)
             vote_source = aid if aid.startswith("http") else url
@@ -187,6 +325,12 @@ def build_bsk_sessions_for_period(
                     material_url=material_url,
                     records=records,
                 )
+            )
+
+        if unclear_ballots:
+            warnings.append(
+                f"{unclear_ballots} ballots: the source does not tell whether the councilor was "
+                "absent or did not vote"
             )
 
         stub = SessionStub(
@@ -218,7 +362,7 @@ def build_bsk_sessions_for_period(
 class BskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Bratislavského samosprávneho kraja (CC BY 4.0 Open Data)."""
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
