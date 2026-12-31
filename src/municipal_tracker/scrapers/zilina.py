@@ -32,6 +32,12 @@ _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
 _ABSENT_HEADING_RE = re.compile(r"(Ospravedlnení|Neprítomní)\s+poslanci\s*:")
 # Misspelled names in attendance lists, which would otherwise become another person.
 _ATTENDANCE_TYPOS = {"Cibulkap": "Cibulka"}  # 28 September 2026
+# Councilors who left the constituent session after the oath, before its votes: session -> names.
+# The attendance list has them as present, because they came for the oath. The minutes of
+# 22 November 2022 say: "na zasadnutí je prítomných 29 poslancov [...]. Z pracovnej časti
+# ustanovujúceho zasadnutia [...] ospravedlnili svoju neúčasť poslanci Durmis a Turčányiová."
+# https://zilina.sk/wp-content/uploads/2022/12/Zapisnica-UMZ-22.11.2022-–-v.-r..pdf
+_EXCUSED_AFTER_OATH = {"38736": ("MUDr. Peter Durmis", "Mgr. Ing. Soňa Turčányiová")}
 
 
 def parse_zilina_session_links(html_text: str) -> tuple[list[str], str | None, str | None]:
@@ -120,7 +126,7 @@ def drop_contradicted_non_votes(votes: list[RawVote]) -> tuple[list[RawVote], li
 class ZilinaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Žiline (WP REST API + voting PDFs)."""
 
-    parser_version = 6
+    parser_version = 7
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []
@@ -206,6 +212,11 @@ class ZilinaScraper(BaseScraper):
                 votes = add_excused_councilors(
                     votes, parse_absent_councilors(attendance_resp.content)
                 )
+            excused = [
+                CouncilorVote(name, "NEPRITOMNY", "Ospravedlnení")
+                for name in _EXCUSED_AFTER_OATH.get(stub.session_id, ())
+            ]
+            votes = add_excused_councilors(votes, excused)
         elif minutes_pdf:
             warnings.append(f"{stub.source_url}: has minutes, but no voting document was found")
 
