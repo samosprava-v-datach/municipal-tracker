@@ -126,9 +126,12 @@ LAST_VOTE_BEFORE_OATH: dict[str, dict[str, tuple[str, int]]] = {
         "Ján Blcháč": ("2026-12-14", 17),  # had not taken the oath by the end of the session
     },
 }
+# Tests of the voting device and checks of who is present are in the records of votes, but nobody
+# decides anything in them. "Prezentácia projektu ..." is a real vote.
+NOT_A_VOTE_RE = re.compile(
+    r"\bskus(?:ka|obne) hlasova|^prezen(?:cia|tacia)(?: poslancov)?(?: [/–-] .*)?$"
+)
 # Bullets of symbol fonts have codes that no other font can show
-# Tests of the voting device are in the records, but nobody decides anything in them
-TRIAL_VOTE_RE = re.compile(r"\bskus(?:ka|obne) hlasova")
 SYMBOL_FONT_RE = re.compile("[\uf000-\uf8ff]")
 
 
@@ -336,7 +339,7 @@ def _read_sessions(slug: str, raw_dir: Path) -> list[dict]:
         s["votes"] = [
             v
             for v in s.get("votes") or []
-            if not TRIAL_VOTE_RE.search(strip_diacritics(v.get("title") or "").casefold())
+            if not NOT_A_VOTE_RE.search(strip_diacritics(v.get("title") or "").casefold())
         ]
     _apply_aliases(slug, sessions)
     return sessions
