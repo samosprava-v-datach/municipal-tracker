@@ -314,6 +314,34 @@ def test_districts_of_trnava_come_from_the_election_of_the_term(tmp_path: Path) 
     assert rows["2026-2030", "Marek Neštický"]["group"] == "Volebný obvod č. 2: Trnava – západ"
 
 
+def test_nobody_is_absent_before_the_oath(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw" / "trnava"
+    statuses = ["NEPRITOMNY", "NEHLASOVAL", "ZA", "NEPRITOMNY"]
+    sessions = [
+        ("2018-2022", "2022-06-01", 1, "NEPRITOMNY"),  # a councilor of the previous term
+        ("2022-2026", "2022-11-28", 20, "NEPRITOMNY"),
+        *(("2022-2026", "2022-12-13", n, st) for n, st in enumerate(statuses, start=1)),
+    ]
+    for number, (term, day, vote_number, status) in enumerate(sessions, start=1):
+        vote = {
+            "vote_id": f"v{number}",
+            "vote_number": vote_number,
+            "records": [
+                {"councilor_name": "Fuzák Juraj", "status": status},
+                {"councilor_name": "Jana Nová", "status": "NEPRITOMNY"},
+            ],
+        }
+        write_session(raw_dir, number, term, {}, session_date=day, votes=[vote])
+
+    process_jurisdiction("trnava", tmp_path / "raw", tmp_path / "processed")
+    rows = read_attendance(tmp_path / "processed", "trnava")
+    # Fuzák took the oath on 13 December 2022 after vote 2, and was absent once since then
+    now = rows["2022-2026", "Fuzák Juraj"]
+    assert (now["total_votes"], now["votes_for"], now["votes_absent"]) == (2, 1, 1)
+    assert rows["2018-2022", "Fuzák Juraj"]["votes_absent"] == 1
+    assert rows["2022-2026", "Jana Nová"]["votes_absent"] == 5
+
+
 def test_vote_under_a_misspelled_name_replaces_the_derived_absence(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "presov"
     voters = {"Zuzana Tkáčková": "ZA", "Zuzana Tkáčová": "NEPRITOMNY"}

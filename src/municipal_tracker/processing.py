@@ -61,6 +61,46 @@ COUNCILOR_GROUPS: dict[str, dict[str, dict[str, str]]] = {
         }
     }
 }
+# Councilors whom the source lists as absent or not voting before they took the oath: the date and
+# number of the last vote before it, according to the minutes or resolutions of the council.
+LAST_VOTE_BEFORE_OATH: dict[str, dict[str, tuple[str, int]]] = {
+    "bbsk": {
+        "Ján Beljak": ("2022-12-19", 5),
+        "Viera Dubačová": ("2022-12-19", 5),
+        "Elena Kaliská": ("2026-11-16", 3),
+        "David Kapusta": ("2026-11-16", 3),
+    },
+    "bratislava": {
+        "Igor Polakovič": ("2018-12-19", 11),
+        "Drahan Petrovič": ("2020-09-24", 10),
+    },
+    "bsk": {
+        "Mária Kisková": ("2018-01-26", 3),
+        "Peter Cmorej": ("2022-12-16", 3),
+        "Martin Smeja": ("2022-12-16", 3),
+        "Peter Švaral": ("2022-12-16", 3),
+        "Oskar Dvořák": ("2026-12-04", 3),
+        "Ľuboslav Farkaš": ("2026-12-04", 3),
+        "Jozef Krúpa": ("2026-12-04", 3),
+        "Natália Nash": ("2026-12-04", 3),
+        "Michal Sabo": ("2026-12-04", 3),
+    },
+    "ksk": {"Dušan Tomaško": ("2026-11-20", 4)},
+    "trnava": {
+        "Vladimír Ekhardt": ("2018-11-21", 6),
+        "Juraj Fuzák": ("2022-12-13", 2),
+        "Tibor Pekarčík": ("2022-12-13", 2),
+        "Pavol Hluchý": ("2023-11-02", 4),
+    },
+    "ttsk": {
+        "László Miklós": ("2016-10-19", 1),
+        "Klaudia Zríniová": ("2025-11-12", 2),
+    },
+    "zsk": {
+        "Magdaléna Zmarzláková": ("2024-02-26", 3),
+        "Ján Blcháč": ("2026-12-14", 17),  # had not taken the oath by the end of the session
+    },
+}
 # Bullets of symbol fonts have codes that no other font can show
 SYMBOL_FONT_RE = re.compile("[\uf000-\uf8ff]")
 
@@ -103,6 +143,25 @@ def _apply_aliases(slug: str, sessions: list[dict]) -> None:
             for r in v["records"]:
                 name = r["councilor_name"]
                 r["councilor_name"] = aliases.get(name_token_key(name), name)
+
+
+def _drop_records_before_oath(slug: str, sessions: list[dict]) -> None:
+    """Remove absences of elected people who were not councilors yet, in the term of the oath."""
+    oaths = {name_token_key(n): last for n, last in LAST_VOTE_BEFORE_OATH.get(slug, {}).items()}
+    if not oaths:
+        return
+    terms = {s["session_date"]: s["term_id"] for s in sessions}
+    for s in sessions:
+        for v in s.get("votes") or []:
+            now = (s["session_date"], v["vote_number"])
+            v["records"] = [
+                r
+                for r in v["records"]
+                if r["status"] not in ("NEPRITOMNY", "NEHLASOVAL")
+                or not (last := oaths.get(name_token_key(r["councilor_name"])))
+                or now > last
+                or terms.get(last[0]) != s["term_id"]
+            ]
 
 
 def _load_councilor_lookup(raw_dir: Path) -> dict[tuple[str, str | None], dict[str, str | None]]:
@@ -212,6 +271,7 @@ def load_sessions(slug: str, raw_dir: Path) -> list[dict]:
     sessions = [json.loads(f.read_text(encoding="utf-8")) for f in files]
     _apply_aliases(slug, sessions)
     _add_whole_session_absences(sessions)
+    _drop_records_before_oath(slug, sessions)
     return sessions
 
 
