@@ -68,6 +68,21 @@ def test_minutes_link_skips_the_attendance_list_and_annexes() -> None:
     assert parse_session_page(html, stub).minutes_url == "https://www.trnava.sk/download.dat?id=MIN"
 
 
+def test_minutes_of_another_session_are_not_linked() -> None:
+    def minutes(*files: str) -> str | None:
+        links = "".join(
+            f'<a href="download.dat?id={f}">Zápisnica z Ustanovujúceho</a>' for f in files
+        )
+        html = f'<div id="nav-1-1-default-hor-left--zapsnica">{links}</div>'
+        stub = SessionStub("330", "Ustanovujúce", "2026-11-19", "https://www.trnava.sk/x")
+        return parse_session_page(html, stub).minutes_url
+
+    wrong = "D594B73F0B4146A4904A97B1E367C758-205B003C444BC503DFF928CFA16F1078"
+    assert minutes(wrong) is None
+    # The city may replace the file or add the right one
+    assert minutes("NEW") == minutes(wrong, "NEW") == "https://www.trnava.sk/download.dat?id=NEW"
+
+
 def vote_card(panel_id: int, title: str, ballot: str) -> str:
     return f"""
     <div class="card">

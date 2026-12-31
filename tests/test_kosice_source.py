@@ -12,6 +12,7 @@ from municipal_tracker.scrapers.kosice import (
     parse_kosice_vote_pages,
 )
 
+CLUB = "Koalícia PS, Demokrati, Za ľudí, SaS, OKS"
 LIST_PAGE = """
 <table>
   <tr><td>17.12.2026</td><td>
@@ -131,6 +132,28 @@ def test_vote_page_of_the_city_site() -> None:
     ]
 
 
+def _head(page: str) -> tuple[str, str | None]:
+    ((vote,), _) = parse_kosice_vote_pages([page], pdf_url="u.pdf", session_id="2026-2030-z2")
+    return vote.title, vote.agenda_item
+
+
+def test_title_may_end_with_a_line_of_digits() -> None:
+    # Vote 35 of 17 December 2026; without a note, the number of ballots for follows the title
+    page = VOTE_PAGE.replace("náhradníka poslanca", "na sezónu 2026 -\n2027")
+    item = "Bod 0. Otvorenie, zloženie sľubu na sezónu 2026 - 2027"
+    assert _head(page) == ("Voľba návrhovej komisie", item)
+    without_note = page.replace("(Poznámka: Voľba návrhovej komisie)", "48\nZa hlasovalo:")
+    assert _head(without_note) == ("Hlasovanie č. 1", item)
+
+
+def test_typo_in_the_name_of_a_session_is_corrected() -> None:
+    row = _row("Peter Huba", "ZA", zasadnutie_nazov="XXXVIII. (mimoriedne) zasadnutie MZ")
+    built, _ = build_kosice_sessions_for_term(term_id="2022-2026", rows=[row])
+    ((stub, session),) = built.values()
+    assert stub.title == session.title
+    assert session.title.endswith("— XXXVIII. (mimoriadne) zasadnutie MZ")
+
+
 def _transport(second_session_in_open_data: bool) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -146,7 +169,7 @@ def _transport(second_session_in_open_data: bool) -> httpx.MockTransport:
             if second_session_in_open_data:
                 sessions.append(("2", "17.12.2026"))
             rows = [
-                _row("Peter Huba", "ZA", zasadnutie_cislo=n, hlasovanie_datum=d, poslanec_klub="X")
+                _row("Peter Huba", "ZA", zasadnutie_cislo=n, hlasovanie_datum=d, poslanec_klub=CLUB)
                 for n, d in sessions
             ]
         return httpx.Response(200, json={"features": [{"attributes": r} for r in rows]})
@@ -172,6 +195,14 @@ def test_session_missing_in_open_data_is_read_from_the_city_site(
     session = collect(second_session_in_open_data=False)
     assert (session["session_number"], session["session_date"]) == ("2", "2026-12-17")
     assert len(session["votes"][0]["records"]) == 3
+
+    # The list of councilors comes from the open data, which lacks the substitute. The report cuts
+    # the name of her club.
+    councilors = json.loads((tmp_path / "kosice" / "councilors.json").read_text(encoding="utf-8"))
+    assert {c["full_name"]: c["group"] for c in councilors["councilors"]} == {
+        "Peter Huba": CLUB,
+        "Lucia Rafaj Becová": CLUB,
+    }
 
     # Once the open data has the session, it replaces the copy from the city site.
     session = collect(second_session_in_open_data=True)
