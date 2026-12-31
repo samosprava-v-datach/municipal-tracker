@@ -38,7 +38,9 @@ def _filter_window(df: pl.DataFrame, window: str) -> tuple[pl.DataFrame, dict[st
     if window == "180d":
         cutoff = (date.fromisoformat(max_date_str) - timedelta(days=180)).isoformat()
         filtered = df.filter(pl.col("session_date") >= cutoff)
-        return filtered, {"key": "180d", "from_date": cutoff, "to_date": max_date_str}
+        # The page shows this as the range of the counted sessions
+        first = min(d for d in dates if d >= cutoff)
+        return filtered, {"key": "180d", "from_date": first, "to_date": max_date_str}
 
     return df, {"key": "full", "from_date": min_date_str, "to_date": max_date_str}
 
@@ -277,10 +279,11 @@ def _compute_voting_alignment(
         )
 
     result: dict[str, dict[str, object]] = {}
-    for ckey in councilor_info:
+    # Everybody, also people who never voted: the total describes the term, not the person
+    for ckey in term_cv.get_column("councilor_key").unique().to_list():
         peers = neighbors.get(ckey, [])
         allies = sorted(
-            peers,
+            (p for p in peers if p["same_votes"]),
             key=lambda p: (
                 -float(p["agreement_rate"]),
                 -int(p["shared_votes"]),
@@ -288,7 +291,7 @@ def _compute_voting_alignment(
             ),
         )[:top_n]
         opponents = sorted(
-            peers,
+            (p for p in peers if p["same_votes"] != p["shared_votes"]),
             key=lambda p: (
                 float(p["agreement_rate"]),
                 -int(p["shared_votes"]),
@@ -298,6 +301,7 @@ def _compute_voting_alignment(
         result[ckey] = {
             "contested_votes_total": contested_total,
             "min_shared_votes": min_shared,
+            "compared_councilors": len(peers),
             "allies": allies,
             "opponents": opponents,
         }
@@ -370,11 +374,13 @@ def _compute_votes_bundle(
         ab_cnt = int(entry["abstain_count"])
         active = f_cnt + a_cnt + ab_cnt
         dissent = a_cnt + ab_cnt
+        # At least two different choices, as in _compute_voting_alignment
+        entry["contested"] = sum(n > 0 for n in (f_cnt, a_cnt, ab_cnt)) >= 2
+        contested_count += entry["contested"]
         if active > 0 and dissent > 0:
             dissent_ratio = round(dissent / active, 4)
             # Peaks at 1.0 when split 50/50 between ZA and (PROTI + ZDRZAL_SA)
             controversy_score = round(1.0 - abs(f_cnt - dissent) / active, 4)
-            contested_count += 1
         else:
             dissent_ratio = 0.0
             controversy_score = 0.0

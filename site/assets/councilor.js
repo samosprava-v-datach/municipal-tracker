@@ -168,7 +168,7 @@ function renderSessions(votes) {
 
 function renderAlignment() {
   const align = state.detail.alignment;
-  const enough = Boolean(align?.contested_votes_total);
+  const enough = Boolean(align?.compared_councilors);
   $("alignment").hidden = !enough;
   $("alignmentNote").textContent = enough
     ? `Porovnali sme ${plural(
@@ -177,10 +177,12 @@ function renderAlignment() {
         "hlasovania",
         "hlasovaní",
       )} z celého obdobia, pri ktorých sa poslanci nezhodli. Pri každom mene je, v koľkých percentách prípadov hlasovali rovnako.`
-    : "Z tohto obdobia nemáme hlasovania, pri ktorých by sa poslanci nezhodli.";
+    : align?.contested_votes_total
+      ? "Keď sa poslanci nezhodli, hlasoval tento poslanec príliš málo alebo vôbec. Preto ho s ostatnými neporovnávame."
+      : "Z tohto obdobia nemáme hlasovania, pri ktorých by sa poslanci nezhodli.";
   if (!enough) return;
 
-  const list = (peers) =>
+  const list = (peers, how) =>
     peers
       .map((p) => {
         const params = new URLSearchParams({
@@ -198,9 +200,9 @@ function renderAlignment() {
           rate: p.agreement_rate,
         })}</a></li>`;
       })
-      .join("") || `<li class="note">Spoločných hlasovaní je na porovnanie málo.</li>`;
-  $("alliesList").innerHTML = list(align.allies);
-  $("opponentsList").innerHTML = list(align.opponents);
+      .join("") || `<li class="note">Medzi porovnanými poslancami nikto nehlasoval ${how}.</li>`;
+  $("alliesList").innerHTML = list(align.allies, "rovnako");
+  $("opponentsList").innerHTML = list(align.opponents, "inak");
 }
 
 function filteredVotes() {
