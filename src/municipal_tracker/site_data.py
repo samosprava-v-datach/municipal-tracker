@@ -419,6 +419,7 @@ def build_site_data(
     out_assets_data_dir.mkdir(parents=True, exist_ok=True)
     generated_at_utc = datetime.now(UTC).isoformat()
     jurisdictions_index: list[dict[str, object]] = []
+    medians: dict[str, dict[str, float | None]] = {}  # typical attendance by council and term
 
     for j in all_jurisdictions():
         proc_dir = processed_root / j.slug
@@ -583,7 +584,11 @@ def build_site_data(
         for path in stale:
             path.unlink()
 
-        # Compare the newest term that has enough sessions to be representative
+        medians[j.slug] = {
+            term: _median([float(c["participation_rate"]) for c in ov["councilors"]])
+            for term, ov in term_overviews_full.items()
+        }
+        # The page of a council opens on the newest term that has enough sessions
         compare_term = next(
             (
                 t
@@ -594,7 +599,7 @@ def build_site_data(
         )
         comp_ov = term_overviews_full[compare_term]
         comp_rates = [float(c["participation_rate"]) for c in comp_ov["councilors"]]
-        med_rate = _median(comp_rates)
+        med_rate = medians[j.slug][compare_term]
         avg_rate = sum(comp_rates) / len(comp_rates) if comp_rates else None
 
         entry["has_data"] = True
@@ -613,8 +618,16 @@ def build_site_data(
         }
         jurisdictions_index.append(entry)
 
+    # Councils reach their fifth session at different times. Lists that rank them use the newest
+    # term that all of them have reached.
+    with_data = [j for j in jurisdictions_index if j["has_data"]]
+    common_term = min((j["summary"]["compare_term_id"] for j in with_data), default=None)
+    for j in with_data:
+        j["summary"]["common_median_participation"] = round(medians[j["slug"]][common_term], 6)
+
     index_payload = {
         "generated_at_utc": generated_at_utc,
+        "common_term_id": common_term,
         "default_jurisdiction": next(
             (j["slug"] for j in jurisdictions_index if j.get("has_data")), "trnava"
         ),
