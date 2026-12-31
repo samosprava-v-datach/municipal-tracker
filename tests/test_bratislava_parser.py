@@ -49,6 +49,7 @@ def test_parse_listing_and_overview() -> None:
         </h3>
         <div class="item-box"><span class="item-grp-title">Materiály</span>
           <ul><li class="att"><a href="/data/att/801/168751.aa.pdf">Výpis z komisie</a></li>
+          <li class="att"><a href="/data/att/50334.pdf">Uzn-msr_2020_12_09_c-156</a></li>
           <li class="att"><a href="/data/att/801/168752.e37d63.pdf">MsZ_Zloženie sľubu</a></li>
           <li class="att"><a href="/data/att/801/168753.bb.pdf">Upravený návrh</a></li></ul>
         </div>
@@ -67,9 +68,15 @@ def test_parse_listing_and_overview() -> None:
     assert min_url == "https://zastupitelstvo.bratislava.sk/data/att/cdb/170695.bb15f3.pdf"
     assert bod_map["1"] == (
         "Bod 1: Zloženie sľubu poslanca",
-        "https://zastupitelstvo.bratislava.sk/data/att/801/168752.e37d63.pdf",
+        [
+            (
+                "MsZ_Zloženie sľubu",
+                "https://zastupitelstvo.bratislava.sk/data/att/801/168752.e37d63.pdf",
+            ),
+            ("Upravený návrh", "https://zastupitelstvo.bratislava.sk/data/att/801/168753.bb.pdf"),
+        ],
     )
-    assert bod_map["2"] == ("Bod 2: Rôzne", None)
+    assert bod_map["2"] == ("Bod 2: Rôzne", [])
 
 
 def test_parse_votes_page_and_councilor_profile() -> None:
@@ -98,7 +105,11 @@ def test_parse_votes_page_and_councilor_profile() -> None:
     </div>
     <ul class="pagination"><li><a href="?page=1">1</a></li><li><a href="?page=4">4</a></li></ul>
     """
-    bod_map = {"1": ("Bod 1: Zloženie sľubu poslanca", "https://example.com/mat1.pdf")}
+    materials = [
+        ("MsZ_Zloženie sľubu", "https://example.com/mat1.pdf"),
+        ("Upravený návrh", "https://example.com/mat2.pdf"),
+    ]
+    bod_map = {"1": ("Bod 1: Zloženie sľubu poslanca", materials)}
     votes, max_page = parse_votes_page(
         votes_html,
         session_id="s1",
@@ -160,9 +171,35 @@ def test_vote_title_leaves_out_number_and_agenda_item(heading, title, agenda) ->
     <div class="panel panel-window hlasovania"><div class="panel-heading">{heading}</div>
       <div class="hlasovanie-za"><ul class="poslanci"><li>Ján Hrčka</li></ul></div></div>"""
     votes, _ = parse_votes_page(
-        html, session_id="s", page_url="u", bod_map={"1": ("Bod 1: Sľub", None)}
+        html, session_id="s", page_url="u", bod_map={"1": ("Bod 1: Sľub", [])}
     )
     assert (votes[0].title, votes[0].agenda_item) == (title, agenda)
+
+
+@pytest.mark.parametrize(
+    ("note", "material"),
+    [
+        ("12.1. - alternatíva č.2", "73647.pdf"),
+        ("12.2.", "73621.pdf"),
+        ("12.4. - návrh p. Jakubkovič", None),
+        ("návrh p. Krúpa", None),
+    ],
+)
+def test_vote_on_one_of_several_proposals_links_its_own_material(note, material) -> None:
+    # Session of 2024-06-27, item 12
+    html = f"""
+    <div class="panel panel-window hlasovania">
+      <div class="panel-heading">Hlasovanie číslo 21 Bod: 12 Poznámka: {note}</div>
+      <div class="hlasovanie-za"><ul class="poslanci"><li>Ján Hrčka</li></ul></div></div>"""
+    materials = [
+        ("1_MsZ_Navrh_na_predaj", "73647.pdf"),
+        ("2_MsZ_Navrh_na_predaj", "73621.pdf"),
+        ("3_MsZ_Navrh_na_predaj", "73622.pdf"),
+    ]
+    votes, _ = parse_votes_page(
+        html, session_id="s", page_url="u", bod_map={"12": ("Bod 12: Predaj", materials)}
+    )
+    assert votes[0].material_url == material
 
 
 def _listing(*dates: str) -> str:
