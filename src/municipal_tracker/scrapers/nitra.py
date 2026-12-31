@@ -40,6 +40,9 @@ _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
 _MINUTES_NUM_RE = re.compile(r"\bzo?\s+(\d+)\s*\.?\s+zasadnutia")
 # Printed in the minutes at the start of every day of the session
 _EXCUSED_RE = re.compile(r"Ospravedlnení\s*:(.{0,400}?)Neskorší\s+príchod", re.S)
+# Files called "Zápisnica" that are linked beside the minutes of a session: a working meeting,
+# a public hearing of candidates
+_OTHER_MINUTES_RE = re.compile(r"pracovneho-stretnutia|verejne-vypocutie")
 
 
 def parse_nitra_term_page(html_text: str) -> list[SessionStub]:
@@ -99,7 +102,7 @@ def parse_nitra_session_links(html_text: str) -> tuple[list[str], str | None, st
             continue
         if not minutes_pdf and (
             ("zapisnic" in low_href or "zápisnic" in txt or "zapisnic" in txt)
-            and "pracovneho-stretnutia" not in low_href
+            and not _OTHER_MINUTES_RE.search(low_href)
         ):
             minutes_pdf = href
         elif not resolutions_pdf and ("uzneseni" in low_href or "uzneseni" in txt):
@@ -154,7 +157,7 @@ def add_excused(votes: list[RawVote], excused: list[str]) -> list[RawVote]:
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
 
-    parser_version = 6
+    parser_version = 7
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

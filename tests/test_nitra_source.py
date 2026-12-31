@@ -11,6 +11,7 @@ from municipal_tracker.scrapers.nitra import (
     NITRA_OVERVIEW_PAGE,
     NitraScraper,
     find_excused,
+    parse_nitra_session_links,
     parse_nitra_term_page,
 )
 
@@ -132,6 +133,18 @@ def test_minutes_of_another_session_are_rejected() -> None:
     # The page of session 5 links the minutes of session 8.
     minutes = MINUTES_47.format(excused="p. Král").replace("zo 47.", "z 8 .")
     assert find_excused(minutes, "47", ["Erik Král"]) is None
+
+
+def test_minutes_of_a_public_hearing_are_not_those_of_the_session() -> None:
+    # The page of session 25 links the hearing of candidates first, also as "Zápisnica".
+    uploads = "https://nitra.sk/wp-content/uploads/2025/08"
+    names = ["Zapisnica-Verejne-vypocutie", "Hlasovania", "Zapisnica"]
+    links = "".join(f'<a href="{uploads}/{name}.pdf">Zápisnica</a>' for name in names)
+    assert parse_nitra_session_links(f"<main>{links}</main>") == (
+        [f"{uploads}/Hlasovania.pdf"],
+        f"{uploads}/Zapisnica.pdf",
+        None,
+    )
 
 
 def test_two_councilors_with_the_excused_surname_are_not_guessed() -> None:
