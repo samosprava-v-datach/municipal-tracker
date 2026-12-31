@@ -10,7 +10,9 @@ from municipal_tracker.registry import get_jurisdiction
 from municipal_tracker.scrapers.nitra import (
     NITRA_OVERVIEW_PAGE,
     NitraScraper,
+    find_absent,
     find_excused,
+    parse_attendance,
     parse_nitra_session_links,
     parse_nitra_term_page,
 )
@@ -147,6 +149,52 @@ def test_minutes_of_a_public_hearing_are_not_those_of_the_session() -> None:
     )
 
 
+def attendance_pdf(heads: list[str], rows: list[tuple[str, str]]) -> bytes:
+    """Draw an attendance list: a merged heading and two columns for each day of a session."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=842, height=595)
+    edges = [20, 40, 240, *(240 + 30 * (i + 1) for i in range(2 * len(heads)))]
+    bottom = 50 + 15 * (len(rows) + 1)
+    for i, x in enumerate(edges):
+        inside_heading = i > 2 and i % 2 == 1
+        page.draw_line((x, 65 if inside_heading else 50), (x, bottom))
+    for y in range(50, bottom + 1, 15):
+        page.draw_line((edges[0], y), (edges[-1], y))
+    writer = pymupdf.TextWriter(page.rect)
+    cells = [(edges[2 + 2 * i] + 12, 61, head) for i, head in enumerate(heads)]
+    for n, (name, marks) in enumerate(rows, start=1):
+        y = 61 + 15 * n
+        cells += [(24, y, str(n)), (44, y, name)]
+        cells += [(edges[2 + i] + 10, y, m) for i, m in enumerate(marks) if m != " "]
+    for x, y, text in cells:
+        writer.append((x, y), text, font=pymupdf.Font("helv"), fontsize=8)
+    writer.write_text(page)
+    return doc.tobytes()
+
+
+ATTENDANCE = attendance_pdf(
+    ["46.MMZ", "47.MZ", "47.MZ"],
+    [
+        ("Ing. Erik Král, PhD.", " POOOO"),
+        ("Ing. Peter Mezei", " OPP P"),
+        ("PhDr. Anna Laurine Víteková, LLM.", " PNN N"),
+        ("Ján Vančo", " POO P"),
+        ("Pavol Nový", " OOO O"),
+    ],
+)
+
+
+def test_attendance_is_read_from_the_columns_of_the_session() -> None:
+    members = ["Erik Král", "Peter Mezei", "Anna Laurinec Víteková", "Ján Vančo"]
+    absent = find_absent(parse_attendance(ATTENDANCE, "47"), members)
+    # Vančo came on the second day, Mezei missed only session 46, Nový is not a member yet.
+    assert [(r.councilor_name, r.raw_status) for r in absent] == [
+        ("Erik Král", "Ospravedlnený"),
+        ("Anna Laurinec Víteková", "Neospravedlnený"),
+    ]
+    assert parse_attendance(ATTENDANCE, "4") == []
+
+
 def test_two_councilors_with_the_excused_surname_are_not_guessed() -> None:
     minutes = MINUTES_47.format(excused="p. Král")
     assert find_excused(minutes, "47", ["Erik Král", "Ján Král"]) == []
@@ -158,6 +206,53 @@ def session_file(root, name: str, day: str, councilors: list[str]) -> None:
     path = root / "nitra" / "sessions" / f"{name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("other_files", "statuses", "warnings"),
+    [
+        # December 2026: the votes and the attendance list came weeks before the minutes.
+        (
+            {"/Dochadzka.pdf": ATTENDANCE},
+            {"Peter Mezei": "ZA", "Erik Král": "NEPRITOMNY"},
+            [],
+        ),
+        # The page links the minutes of another session.
+        (
+            {
+                "/Dochadzka.pdf": ATTENDANCE,
+                "/Zapisnica.pdf": text_pdf(MINUTES_47.replace("47", "8").splitlines()),
+            },
+            {"Peter Mezei": "ZA", "Erik Král": "NEPRITOMNY"},
+            ["https://nitra.sk/Zapisnica.pdf are not minutes of session 47"],
+        ),
+        ({}, {"Peter Mezei": "ZA"}, ["No readable attendance of session 47"]),
+        (
+            {"/Dochadzka.pdf": text_pdf(["scan"])},
+            {"Peter Mezei": "ZA"},
+            ["No readable attendance of session 47"],
+        ),
+    ],
+)
+def test_absences_come_from_the_attendance_list_when_minutes_are_missing(
+    tmp_path, other_files: dict[str, bytes], statuses: dict[str, str], warnings: list[str]
+) -> None:
+    session_file(tmp_path, "46", "2026-08-10", ["Erik Král", "Peter Mezei"])
+    files = {"/Hlasovania.pdf": voting_pdf("22.09.2026"), **other_files}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if content := files.get(request.url.path):
+            return httpx.Response(200, content=content)
+        links = "".join(f'<a href="{url}">x</a>' for url in files)
+        return httpx.Response(200, text=f"<main>{links}</main>")
+
+    path = "/47-riadne-zasadnutie-mestskeho-zastupitelstva-22-09-2026/"
+    [stub] = parse_nitra_term_page(f'<a href="{path}">47. riadne zasadnutie</a>')
+    scraper = NitraScraper(get_jurisdiction("nitra"), tmp_path)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        session = scraper.fetch_session(client, stub)
+    assert {r.councilor_name: r.status for r in session.votes[0].records} == statuses
+    assert session.warnings == warnings
 
 
 def test_excused_councilor_is_absent_only_after_taking_the_seat(tmp_path) -> None:

@@ -4,7 +4,6 @@ import json
 import logging
 import re
 from collections.abc import Collection
-from dataclasses import replace
 from datetime import UTC, datetime
 from urllib.parse import urljoin, urlparse
 
@@ -12,10 +11,10 @@ import httpx
 import pymupdf
 from bs4 import BeautifulSoup
 
-from ..models import CouncilorVote, RawSession, RawVote
+from ..models import CouncilorVote, RawSession
 from ..processing import name_token_key, strip_diacritics
 from .base import BaseScraper, SessionStub
-from .pdf_voting import find_voting_pdf_urls, parse_slovak_voting_pdfs
+from .pdf_voting import add_excused_councilors, find_voting_pdf_urls, parse_slovak_voting_pdfs
 from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
@@ -43,6 +42,8 @@ _EXCUSED_RE = re.compile(r"Ospravedlnení\s*:(.{0,400}?)Neskorší\s+príchod", 
 # Files called "Zápisnica" that are linked beside the minutes of a session: a working meeting,
 # a public hearing of candidates
 _OTHER_MINUTES_RE = re.compile(r"pracovneho-stretnutia|verejne-vypocutie")
+# Heading of the columns of a session in the attendance list: "47.MZ", "46.MMZ", "42..MZ"
+_ATTENDANCE_HEAD_RE = re.compile(r"(\d+)\s*\.+\s*M?MZ")
 
 
 def parse_nitra_term_page(html_text: str) -> list[SessionStub]:
@@ -111,6 +112,44 @@ def parse_nitra_session_links(html_text: str) -> tuple[list[str], str | None, st
     return voting_pdfs, minutes_pdf, resolutions_pdf
 
 
+def find_attendance_pdf_urls(html_text: str) -> list[str]:
+    """Return the attendance lists ("Dochádzka") of a session page, one for each day."""
+    soup = BeautifulSoup(html_text, "lxml")
+    content = soup.select_one("main, article, .entry-content") or soup
+    urls = [urljoin("https://nitra.sk/", str(a["href"])) for a in content.select("a[href$='.pdf']")]
+    return list(dict.fromkeys(u for u in urls if "dochadzka" in u.rsplit("/", 1)[-1].casefold()))
+
+
+def parse_attendance(pdf_bytes: bytes, session_number: str) -> list[tuple[str, str]]:
+    """Return (name, mark) pairs of a session, empty if the list does not have it.
+
+    A list covers all sessions of the year. Each has two columns for every day, morning and
+    afternoon, below a merged heading with its number.
+    """
+    marks: list[tuple[str, str]] = []
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        tables = [table.extract() for page in doc for table in page.find_tables().tables]
+    for rows in tables:
+        columns: list[int] = []
+        names: list[str] = []
+        for row in rows:
+            heads = [_ATTENDANCE_HEAD_RE.fullmatch((cell or "").strip()) for cell in row]
+            if any(heads):
+                columns, number = [], None
+                for i, cell in enumerate(row):
+                    if cell is not None:  # None continues a merged cell
+                        number = heads[i][1] if heads[i] else None
+                    if number == session_number:
+                        columns.append(i)
+            elif columns and (row[0] or "").strip().isdigit():
+                # Where a line of the table is missing, the names of two rows share the first cell.
+                if row[1]:
+                    names = row[1].split("\n")
+                name = names.pop(0) if names else ""
+                marks.extend((name, mark) for i in columns if (mark := (row[i] or "").strip()))
+    return marks
+
+
 def parse_printed_dates(pdf_bytes: bytes) -> list[str]:
     """Return the session dates printed in the heading of a voting PDF."""
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
@@ -143,21 +182,27 @@ def find_excused(minutes: str, session_number: str, members: Collection[str]) ->
     ]
 
 
-def add_excused(votes: list[RawVote], excused: list[str]) -> list[RawVote]:
-    """Record as absent the excused councilors whom no vote names; the others came later."""
-    named = {name_token_key(r.councilor_name) for v in votes for r in v.records}
-    absent = [
-        CouncilorVote(name, "NEPRITOMNY", "Ospravedlnený")
-        for name in excused
-        if name_token_key(name) not in named
-    ]
-    return [replace(v, records=[*v.records, *absent]) for v in votes] if absent else votes
+def find_absent(marks: list[tuple[str, str]], members: Collection[str]) -> list[CouncilorVote]:
+    """Return the members marked only "O" (excused) or "N" (not excused) in the attendance list.
+
+    The list adds degrees and spells middle names differently than the votes, so the first name
+    and the surname decide.
+    """
+    listed = [(set(_words(name)), mark) for name, mark in marks]
+    absent: list[CouncilorVote] = []
+    for member in members:
+        words = _words(member)
+        own = {mark for name, mark in listed if {words[0], words[-1]} <= name}
+        if own and own <= {"O", "N"}:
+            raw_status = "Ospravedlnený" if "O" in own else "Neospravedlnený"
+            absent.append(CouncilorVote(member, "NEPRITOMNY", raw_status))
+    return absent
 
 
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
 
-    parser_version = 7
+    parser_version = 8
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -233,16 +278,30 @@ class NitraScraper(BaseScraper):
         m_num = _SESSION_NUM_RE.match(stub.title)
         term_id = infer_municipal_term(session_date)
         # The constituent session has no number.
-        if votes and minutes_pdf and m_num and session_date:
-            minutes_resp = client.get(minutes_pdf)
-            minutes_resp.raise_for_status()
-            with pymupdf.open(stream=minutes_resp.content, filetype="pdf") as doc:
-                minutes = "\n".join(page.get_text() for page in doc)
-            excused = find_excused(minutes, m_num[1], self._members_before(term_id, session_date))
-            if excused is None:
-                warnings.append(f"{minutes_pdf} are not minutes of session {m_num[1]}")
-            else:
-                votes = add_excused(votes, excused)
+        if votes and m_num and session_date:
+            members = self._members_before(term_id, session_date)
+            absent: list[CouncilorVote] | None = None
+            if minutes_pdf:
+                minutes_resp = client.get(minutes_pdf)
+                minutes_resp.raise_for_status()
+                with pymupdf.open(stream=minutes_resp.content, filetype="pdf") as doc:
+                    minutes = "\n".join(page.get_text() for page in doc)
+                excused = find_excused(minutes, m_num[1], members)
+                if excused is None:
+                    warnings.append(f"{minutes_pdf} are not minutes of session {m_num[1]}")
+                else:
+                    absent = [CouncilorVote(n, "NEPRITOMNY", "Ospravedlnený") for n in excused]
+            if absent is None:
+                # The minutes are published weeks after the votes, the attendance list with them.
+                marks: list[tuple[str, str]] = []
+                for url in find_attendance_pdf_urls(resp.text):
+                    attendance_resp = client.get(url)
+                    attendance_resp.raise_for_status()
+                    marks += parse_attendance(attendance_resp.content, m_num[1])
+                if not marks:
+                    warnings.append(f"No readable attendance of session {m_num[1]}")
+                absent = find_absent(marks, members)
+            votes = add_excused_councilors(votes, absent)
 
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,
