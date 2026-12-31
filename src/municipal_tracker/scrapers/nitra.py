@@ -202,7 +202,7 @@ def find_absent(marks: list[tuple[str, str]], members: Collection[str]) -> list[
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
 
-    parser_version = 9
+    parser_version = 10
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

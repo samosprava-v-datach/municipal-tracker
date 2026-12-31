@@ -28,6 +28,10 @@ _WRONG_FILES = {
     # https://www.trnava.sk/zasadnutie/330 calls it the minutes of the constituent session of
     # 19 November 2026, but it holds the minutes of the 24th session of 10 November 2026
     "https://www.trnava.sk/download.dat?id=D594B73F0B4146A4904A97B1E367C758-205B003C444BC503DFF928CFA16F1078",
+    # https://www.trnava.sk/zasadnutie/310 calls it the resolutions of the 6th extraordinary session
+    # of 11 November 2021 (no. 791 to 793), but it holds those of the 17th session of
+    # 2 November 2021 (no. 760 to 790)
+    "https://www.trnava.sk/download.dat?id=F0775C5299FE4689850B61EB4DE8BE62-0C4CE35AD4AD5883FDF03683D1F07A0F",
 }
 
 BASE_URL = "https://www.trnava.sk"
@@ -507,7 +511,7 @@ def parse_councilors_page(html_text: str, *, term_id: str) -> list[CouncilorMeta
 class TrnavaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo mesta Trnava (trnava.sk/zasadnutia/msz)."""
 
-    parser_version = 5
+    parser_version = 6
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         visited: set[str] = set()

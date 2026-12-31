@@ -163,6 +163,46 @@ def test_a_number_on_its_own_line_belongs_to_the_title(number: str) -> None:
         assert (votes[0].title, warnings) == (title, [])
 
 
+@pytest.mark.parametrize(
+    ("title", "result"),
+    [
+        # Votes of Nitra: 2023-09-21 no. 71, 2023-02-02 no. 51, 2025-01-30 no. 5, 2024-10-24 no. 40
+        (["Obytná štvrť“ – „schvaľuje“ – Návrh", "nebol schválený."], "NEPRIJATE"),
+        (["„Borina + 42 500 EUR“ - Položka nebola", "schválená."], "NEPRIJATE"),
+        (["o strate právnej subjektivity“ - Návrh nebol prijatý."], "NEPRIJATE"),
+        (["o návrhu na uznesenie – Návrh bol", "schválený."], "PRIJATE"),
+        (["uznesenie, ktorým v roku 2022 bol", "schválený zámer odpredaja"], None),
+    ],
+)
+def test_printed_result_is_read_also_when_it_wraps(title: list[str], result: str | None) -> None:
+    lines = heading(1, 70, za=1)
+    lines[2:4] = [(70, 98 + 14 * i, text, True) for i, text in enumerate(title)]
+    votes, _ = parse([*lines, (70, 230, "Za:", True), *person(70, 244, "Miloslav", "Špoták")])
+    assert votes[0].result == result
+
+
+def test_dash_below_the_list_is_not_part_of_a_name() -> None:
+    # Nitra, 2025-06-26 no. 80
+    votes, _ = parse(
+        [
+            *heading(80, 70, za=1),
+            (70, 230, "Za:", True),
+            *person(74, 254, "Miloslav", "Špoták"),
+            (71, 273, "-", True),
+        ]
+    )
+    assert ballots(votes[0]) == {"Miloslav Špoták": "ZA"}
+
+
+def test_space_printed_only_as_a_gap_is_kept() -> None:
+    # Trnava region, 2014-02-05 no. 27: the second word is moved by 0.13 of the font size
+    lines = heading(27, 70, za=1)
+    after = 70 + BOLD.text_length("Voľba", 10) + 1.34
+    lines[2:4] = [(70, 98, "Voľba", True), (after, 98, "hlavného kontrolóra", True)]
+    votes, _ = parse([*lines, (70, 230, "Za:", True), *person(70, 244, "Miloslav", "Špoták")])
+    assert votes[0].title == "Voľba hlavného kontrolóra"
+
+
 def test_page_number_inside_a_title_that_continues_on_the_next_page() -> None:
     first, second = heading(1, 700, za=1)[:3], heading(1, 60, za=1)[3:]
     votes, warnings = parse(

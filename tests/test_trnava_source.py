@@ -83,6 +83,15 @@ def test_minutes_of_another_session_are_not_linked() -> None:
     assert minutes("NEW") == minutes(wrong, "NEW") == "https://www.trnava.sk/download.dat?id=NEW"
 
 
+def test_resolutions_of_another_session_are_not_linked() -> None:
+    wrong = "F0775C5299FE4689850B61EB4DE8BE62-0C4CE35AD4AD5883FDF03683D1F07A0F"
+    html = f"""
+    <div id="nav-1-1-default-hor-left--uznesenia"><a href="download.dat?id={wrong}">
+      Uznesenia zo 6. mimoriadneho zasadnutia MZ 11. 11. 2021</a></div>"""
+    stub = SessionStub("310", "6. mimoriadne", "2021-11-11", "https://www.trnava.sk/x")
+    assert parse_session_page(html, stub).resolutions_url is None
+
+
 def vote_card(panel_id: int, title: str, ballot: str) -> str:
     return f"""
     <div class="card">

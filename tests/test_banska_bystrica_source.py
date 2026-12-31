@@ -1,27 +1,34 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 
 import httpx
 import pymupdf
+import pytest
 
 from municipal_tracker.models import RawSession
 from municipal_tracker.registry import get_jurisdiction
 from municipal_tracker.scrapers.banska_bystrica import BanskaBystricaScraper, parse_bb_egov_table
 
 
-def _row(number: int, day: str, *files: tuple[str, str]) -> str:
-    """A row of the portal's list; files are (document label, file name), all in the last column."""
-    links = "".join(
+def _links(files: Iterable[tuple[str, str]]) -> str:
+    return "".join(
         f'<a href="FileOutputHttpHandler.ashx?arguments={name.replace(" ", "_")}">'
         f'<img title="Dokument &quot;{label}&quot;. Po kliknutí sa otvorí súbor '
         f'&quot;{name}&quot; o veľkosti 1 kB."></a>'
         for label, name in files
     )
+
+
+def _row(
+    number: int, day: str, *files: tuple[str, str], resolutions: Iterable[tuple[str, str]] = ()
+) -> str:
+    """A row of the portal's list; files are (document label, file name), in the last column."""
     return (
         f"<tr><td>Mestské zastupiteľstvo</td><td>{day[-4:]}</td><td>{number}</td><td>{day}</td>"
-        f"<td></td><td></td><td></td><td>{links}</td></tr>"
+        f"<td></td><td></td><td>{_links(resolutions)}</td><td>{_links(files)}</td></tr>"
     )
 
 
@@ -175,6 +182,33 @@ def test_extraordinary_session_is_named_as_such() -> None:
     )
     [(stub, _meta)] = parse_bb_egov_table(html)
     assert stub.title.startswith("1. mimoriadne zasadnutie")
+
+
+@pytest.mark.parametrize(
+    ("files", "linked"),
+    [
+        (
+            [
+                ("príloha k uzneseniu", "PRIOHA C.1 K UZN. 898-2026.PDF"),
+                ("Uznesenia", "UZNESENIA MSZ BB 29.6.2026.PDF"),
+            ],
+            "UZNESENIA_MSZ_BB_29.6.2026.PDF",
+        ),
+        (
+            [
+                ("Oprava uznesenia", "OPRAVA UZNESENIA MSZ.PDF"),
+                ("Uznesenia", "UZN.MSZ - MIM.MAREC - NA INTERNET.PDF"),
+            ],
+            "UZN.MSZ_-_MIM.MAREC_-_NA_INTERNET.PDF",
+        ),
+        ([("príloha k uzneseniu", "PRÍLOHA K UZN. Č. 643-2025 - MAS BB.PDF")], None),
+    ],
+)
+def test_resolutions_are_not_an_annex_or_a_correction(files, linked) -> None:
+    row = _row(6, "29.06.2026", ("Hlasovanie", "H.PDF"), resolutions=files)
+    [(_stub, meta)] = parse_bb_egov_table(f"<table>{row}</table>")
+    url = meta["resolutions_url"]
+    assert (url and url.partition("arguments=")[2]) == linked
 
 
 def test_name_running_off_the_page_is_read_whole(tmp_path: Path) -> None:
