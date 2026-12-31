@@ -36,6 +36,19 @@ _SK_MONTHS = {
 
 # The PDFs misspell the word: "Hlasoveie č. 15", "Hlasoavanie č. 5", "Hlasovanieč č. 27"
 _VOTE_START_RE = re.compile(r"Hlas\w+\s*č\.\s*(\d+)\b", re.I)
+# The table below the title; after a long title each of its words may be on its own line
+_VOTE_TABLE_RE = re.compile(
+    r"^(?:tajné\s+hlasovanie|hlasovanie\s+uzavreté|výsledky\s+hlasovania)", re.I | re.M
+)
+# The agenda item above a vote: "Bod č. 12: Návrh ...", "Bod č.12 Návrh ..."
+_AGENDA_ITEM_RE = re.compile(r"\bBod\s*č\.\s*(\d+)\s*:?\s*(.+)")
+# Misspelled item numbers. The votes before and after them are on items 9 and 11, and on item 16.
+# https://www.unsk.sk/files/showfile/103747#page=50
+# https://www.unsk.sk/files/showfile/97275#page=59
+_AGENDA_NUMBER_TYPOS = {
+    "Bod č. 110 Návrh": "Bod č. 10 Návrh",
+    "Bod č. 16 20: Návrh": "Bod č. 16: Návrh",
+}
 _SEATS_RE = re.compile(r"Počet osôb\s*(\d+)", re.I)
 _ATTENDANCE_RE = re.compile(r"(?:(.*)\s)?(?:([PON])(\s*-\s*nastúpenie.*)?|zánik mandátu)", re.I)
 
@@ -89,6 +102,14 @@ def _clean_nsk_councilor_entry(raw_entry: str) -> tuple[str | None, str | None]:
     if not is_valid_person_name(name_base):
         return None, club
     return name_base, club
+
+
+def _parse_agenda_item(lines_above_vote: list[str]) -> str | None:
+    heading = " ".join(lines_above_vote)
+    for typo, right in _AGENDA_NUMBER_TYPOS.items():
+        heading = heading.replace(typo, right)
+    m = _AGENDA_ITEM_RE.search(heading)
+    return f"Bod {m[1]}: {m[2]}" if m else None
 
 
 def parse_nsk_attendance(pdf_bytes: bytes) -> tuple[list[str], list[str]]:
@@ -177,14 +198,17 @@ def parse_nsk_voting_pdf(
     session_date = parse_nsk_date(full_pages[0]) if full_pages else None
 
     # Split into per-vote blocks (a vote can span 1-2 pages)
-    vote_blocks: list[tuple[int, int, str]] = []
+    vote_blocks: list[tuple[int, int, str | None, str]] = []
     cur_vnum: int | None = None
-    cur_page = 1
+    cur_page = 0
+    cur_item: str | None = None
     cur_lines: list[str] = []
 
     for page_idx, ptext in enumerate(full_pages, start=1):
         if session_date is None:
             session_date = parse_nsk_date(ptext)
+        # Each vote starts on a new page, headed by its agenda item
+        page_top: list[str] = []
         for line in ptext.splitlines():
             s = " ".join(line.split())
             if not s:
@@ -192,32 +216,29 @@ def parse_nsk_voting_pdf(
             m_start = _VOTE_START_RE.match(s)
             if m_start:
                 if cur_vnum is not None and cur_lines:
-                    vote_blocks.append((cur_vnum, cur_page, "\n".join(cur_lines)))
+                    vote_blocks.append((cur_vnum, cur_page, cur_item, "\n".join(cur_lines)))
+                # A second vote on one page has no certain item
+                cur_item = _parse_agenda_item(page_top) if cur_page != page_idx else None
                 cur_vnum = int(m_start.group(1))
                 cur_page = page_idx
                 cur_lines = [s]
-            elif cur_vnum is not None:
+                continue
+            page_top.append(s)
+            if cur_vnum is not None:
                 cur_lines.append(s)
 
     if cur_vnum is not None and cur_lines:
-        vote_blocks.append((cur_vnum, cur_page, "\n".join(cur_lines)))
+        vote_blocks.append((cur_vnum, cur_page, cur_item, "\n".join(cur_lines)))
 
     votes: list[RawVote] = []
     seats: list[int | None] = []
     clubs: dict[str, str] = {}
     warnings: list[str] = []
 
-    for idx, (vnum, page_idx, block_text) in enumerate(vote_blocks, start=1):
+    for idx, (vnum, page_idx, agenda_item, block_text) in enumerate(vote_blocks, start=1):
         lines = [ln.strip() for ln in block_text.splitlines() if ln.strip()]
         # Title is lines from "Hlasovanie č. N..." until "Tajné hlasovanie"
-        title_parts: list[str] = []
-        for ln in lines:
-            if ln.casefold().startswith(
-                ("tajné hlasovanie", "hlasovanie uzavreté", "výsledky hlasovania")
-            ):
-                break
-            title_parts.append(ln)
-        vtitle = " ".join(title_parts) or f"Hlasovanie č. {vnum}"
+        vtitle = " ".join(_VOTE_TABLE_RE.split(block_text, maxsplit=1)[0].split())
 
         low_block = block_text.casefold()
         result: str | None = None
@@ -302,7 +323,7 @@ def parse_nsk_voting_pdf(
                 title=vtitle,
                 result=result,
                 source_url=f"{voting_pdf_url}#page={page_idx}",
-                agenda_item=None,
+                agenda_item=agenda_item,
                 material_url=None,
                 records=records,
             )
@@ -336,7 +357,7 @@ def _get_attachment(client: httpx.Client, page_url: str) -> tuple[str | None, by
 class NskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Nitrianskeho samosprávneho kraja (unsk.sk)."""
 
-    parser_version = 5
+    parser_version = 6
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=45.0, **kwargs)

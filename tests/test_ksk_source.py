@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import httpx
 import pymupdf
+import pytest
 
-from municipal_tracker.scrapers.ksk import parse_ksk_vote_pdf
+from municipal_tracker.registry import JURISDICTIONS
+from municipal_tracker.scrapers.ksk import KskScraper, parse_ksk_vote_pdf
 
 FONT = pymupdf.Font("cjk")  # built in, covers Slovak diacritics
 
@@ -92,3 +95,38 @@ def test_title_includes_the_note_that_tells_votes_on_one_item_apart() -> None:
     assert vote.title == (
         "Určenie volebných obvodov — Zmätočné hlasovanie (návrh na uznesenie) - p. Petrik"
     )
+
+
+@pytest.mark.parametrize(
+    ("minutes", "published"),
+    [
+        ("Zápisnica zo 4. zasadnutia Zastupiteľstva konaného dňa 21. apríla 2023 s pokr", True),
+        ("Zápisnica z 3. zasadnutia Zastupiteľstva konaného dňa 27. februára 2023", False),
+        ("Ľutujeme, dokument nie je možné zobraziť.", False),
+    ],
+)
+def test_continued_session_has_its_first_day_and_its_own_minutes(
+    tmp_path, minutes: str, published: bool
+) -> None:
+    link = '<td><a href="/Home/ZasadnutiaDetail?id_session=169">{}</a></td>'
+    listing = "".join(link.format(text) for text in ("4-2023", "21. 4. 2023", "24. 4. 2023"))
+    doc = pymupdf.open()
+    page = doc.new_page()
+    writer = pymupdf.TextWriter(page.rect)
+    writer.append((50, 50), minutes, font=FONT, fontsize=8)
+    writer.write_text(page)
+    pages = {
+        "/Home/ZasadnutiaRok": f"<table><tr>{listing}</tr></table>".encode(),
+        "/downloadZapisnica.ashx": doc.tobytes(),
+    }
+
+    def portal(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=pages.get(request.url.path, b""))
+
+    scraper = KskScraper(JURISDICTIONS["ksk"], tmp_path)
+    with httpx.Client(transport=httpx.MockTransport(portal)) as client:
+        session = scraper.fetch_session(client, scraper.discover_sessions(client)[0])
+
+    assert (session.session_date, session.term_id) == ("2023-04-21", "2022-2026")
+    url = "https://dz2fe.vucke.sk/downloadZapisnica.ashx?ID=169"
+    assert session.minutes_url == (url if published else None)

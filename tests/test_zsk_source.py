@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import httpx
@@ -71,3 +72,41 @@ def test_videoconference_pdf_lists_everybody_once(tmp_path: Path) -> None:
     assert session.session_date == "2023-04-17"
     names = [r.councilor_name for r in session.votes[0].records]
     assert names == ["MUDr. Mgr. Tatiana Červeňová MPH, MHA", "Ing. Július Piták"]
+
+
+def test_club_is_the_latest_one_in_the_term(tmp_path: Path) -> None:
+    clubs_by_session = {
+        "2": ("", ""),  # exported without any clubs
+        "3": ("HLAS-SD", "Za náš kraj"),
+        "4": ("", "KDH"),
+        "5": ("", ""),
+    }
+    links = "".join(
+        f'<a href="/{n}/fullindex.html">zasadnutie č. {n} – 1. {n}. 2023</a>'
+        for n in clubs_by_session
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        *_, session, name = request.url.path.split("/")
+        if "6-volebne-obdobie" in request.url.path:
+            return httpx.Response(200, text=links)
+        if name == "fullindex.html":
+            return httpx.Response(200, text='<a href="001.xml">Otvorenie.</a>')
+        if name != "001.xml":
+            return httpx.Response(404)
+        slota, durmis = clubs_by_session[session]
+        return httpx.Response(
+            200,
+            text=f"""<VotingResult number="1"><Topic number="1.">Otvorenie.</Topic>
+              <Deputy first_name="Pavol" name="Slota" party="{slota}" vote="AYE" />
+              <Deputy first_name="Peter" name="Durmis" party="{durmis}" vote="AYE" />
+            </VotingResult>""",
+        )
+
+    scraper = ZskScraper(JURISDICTIONS["zsk"], tmp_path)
+    scraper._build_client = lambda: httpx.Client(transport=httpx.MockTransport(respond))
+    scraper.collect()
+
+    saved = json.loads((tmp_path / "zsk" / "councilors.json").read_text(encoding="utf-8"))
+    groups = {c["full_name"]: c["group"] for c in saved["councilors"]}
+    assert groups == {"Pavol Slota": None, "Peter Durmis": "KDH"}

@@ -7,14 +7,16 @@ from municipal_tracker.registry import JURISDICTIONS
 from municipal_tracker.scrapers.nsk import NskScraper, parse_nsk_attendance, parse_nsk_voting_pdf
 
 
-def _pdf(lines: list[str]) -> bytes:
+def _pdf(*parts: list[str]) -> bytes:
+    """Build a PDF in which each part starts on a new page."""
     with pymupdf.open() as doc:
-        for start in range(0, len(lines), 40):
-            page = doc.new_page()
-            page.insert_htmlbox(
-                page.rect + (30, 30, -30, -30),
-                "".join(f"<p style='margin:0'>{line}</p>" for line in lines[start : start + 40]),
-            )
+        for lines in parts:
+            for start in range(0, len(lines), 40):
+                page = doc.new_page()
+                page.insert_htmlbox(
+                    page.rect + (30, 30, -30, -30),
+                    "".join(f"<p style='margin:0'>{ln}</p>" for ln in lines[start : start + 40]),
+                )
         return doc.tobytes()
 
 
@@ -154,3 +156,28 @@ def test_session_uses_its_own_attendance_list(tmp_path) -> None:
         "Klein Otokar": "NEPRITOMNY",
         "Laurinec Šmehilová Anna": "NEPRITOMNY",
     }
+
+
+def test_vote_has_the_agenda_item_printed_above_it() -> None:
+    present = ["Novák Ján"]
+    pdf = _pdf(
+        ["1. riadne zasadnutie Zastupiteľstva NSK", *_vote("Hlasovanie č. 1", 1, present)],
+        # Older PDFs print the page number first
+        ["22", "Bod č.2: Kontrola plnenia", "uznesení", *_vote("Hlasovanie č. 2", 1, present)],
+        ["Bod č. 4:", "Návrh na zriadenie Rady", "Materiál bol stiahnutý."],
+        ["Bod č. 5 Rôzne", *_vote("Hlasovanie č. 3", 1, present)],
+    )
+    votes, _, _, _ = parse_nsk_voting_pdf(pdf, session_id="1", voting_pdf_url="u")
+
+    items = [v.agenda_item for v in votes]
+    assert items == [None, "Bod 2: Kontrola plnenia uznesení", "Bod 5: Rôzne"]
+    assert [_statuses(v) for v in votes] == [{"Novák Ján": "ZA"}] * 3
+
+
+def test_title_ends_before_a_table_with_one_word_per_line() -> None:
+    lines = _vote("Hlasovanie č. 1", 1, ["Novák Ján"])
+    at = lines.index("Tajné hlasovanie nie")
+    lines[at : at + 1] = ["SPOLU", "Tajné", "hlasovanie", "nie", "Hlasovanie", "uzavreté", "áno"]
+    votes, _, _, _ = parse_nsk_voting_pdf(_pdf(lines), session_id="1", voting_pdf_url="u")
+
+    assert votes[0].title == "Hlasovanie č. 1 o materiáli ako celku. SPOLU"

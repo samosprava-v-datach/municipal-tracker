@@ -29,6 +29,9 @@ _TOTALS: dict[str, VoteStatus] = {
 
 # The portal keeps an entry with this title, and even ballots, for a session without a quorum.
 _NO_VOTE_RE = re.compile(r"neuskutočnilo\s+sa\s+žiadne\s+hlasovanie", re.I)
+# The entry of such a session may have a usual title. On 24 July 2026 the council "nebolo
+# uznášaniaschopné" and held 0 votes according to https://psk.sk/wp-json/psk/v1/dates/html
+_NO_QUORUM_SESSIONS = {"2026-31"}
 
 _VOTE_MAP: dict[str, tuple[VoteStatus, str]] = {
     "za": ("ZA", "Za"),
@@ -113,6 +116,8 @@ def parse_psk_ballots(
 
     votes: list[RawVote] = []
     warnings: list[str] = []
+    if session_id in _NO_QUORUM_SESSIONS:
+        return votes, warnings
 
     def _sort_key(item: tuple[str, list[dict[str, object]]]) -> tuple[int, str]:
         first = item[1][0]
@@ -188,7 +193,7 @@ def parse_psk_ballots(
 class PskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Prešovského samosprávneho kraja (psk.sk WP REST API)."""
 
-    parser_version = 3
+    parser_version = 4
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

@@ -13,6 +13,7 @@ from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote
 from .base import BaseScraper, SessionStub
 from .pdf_voting import (
     add_excused_councilors,
+    backfill_absent_councilors,
     find_voting_pdf_urls,
     parse_slovak_voting_pdfs,
 )
@@ -35,6 +36,14 @@ _TITLE_BEFORE_NAME_RE = re.compile(r"\b(?:Mgr|Ing|Bc|[A-Z][A-Za-z]*Dr|doc|prof)\
 # Councilors who took the oath later in the constituent session, according to its minutes.
 _SWORN_IN: dict[str, tuple[str, ...]] = {
     "2026-11-18": ("Mgr. Zuzana Mišáková",),
+}
+# Ballots of councilors whose surname the voting PDF leaves out. Page 8 of
+# https://trencin.sk/wp-content/uploads/2024/01/Hlasovanie-MsZ_2024_01_24.pdf lists 14 not voting,
+# one of them only as "Eva". Eva Struhárová is the only Eva and is missing from the other lists.
+_WITHOUT_SURNAME: dict[str, CouncilorVote] = {
+    "trencin-1217-mestske-zastupitelstvo-datum-2024-01-24-8-8": CouncilorVote(
+        "Eva Struhárová", "NEHLASOVAL", "Nehlasovali"
+    ),
 }
 
 
@@ -155,10 +164,26 @@ def parse_trencin_councilors(html_text: str) -> list[CouncilorMeta]:
     return out
 
 
+def add_ballots_without_surname(
+    votes: list[RawVote], warnings: list[str]
+) -> tuple[list[RawVote], list[str]]:
+    """Complete the votes in which the PDF does not print the surname of a councilor."""
+    for vote in votes:
+        ballot = _WITHOUT_SURNAME.get(vote.vote_id)
+        reported = [w for w in warnings if w.startswith(f"Vote {vote.vote_id} ")]
+        if ballot and reported:
+            vote.records.append(ballot)
+            warnings = [w for w in warnings if w not in reported]
+            # The list is complete now, so whoever is still missing was absent.
+            others = {v.vote_id for v in votes} - {vote.vote_id}
+            votes = backfill_absent_councilors(votes, skip_vote_ids=others)
+    return votes, warnings
+
+
 class TrencinScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Trenčíne (trencin.sk HTML + voting PDFs)."""
 
-    parser_version = 6
+    parser_version = 7
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         resp = client.get(LISTING_URL)
@@ -192,6 +217,7 @@ class TrencinScraper(BaseScraper):
                 session_id=stub.session_id,
                 jurisdiction_slug=self.jurisdiction.slug,
             )
+            votes, warnings = add_ballots_without_surname(votes, warnings)
             drop_absences_before_oath(votes, _SWORN_IN.get(stub.session_date or "", ()))
             attendance_url = find_attendance_pdf_url(resp.text)
             # Those absent from the constituent session have not taken the oath of office yet.

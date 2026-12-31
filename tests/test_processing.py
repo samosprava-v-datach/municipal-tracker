@@ -117,8 +117,8 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
     assert by_name_0n["Juraj Fuzák"]["participation_rate"] == 1.0
 
     # Kramár: 1 NEHLASOVAL + 1 NEPRITOMNY -> 0.0 under abs0n, 0.5 under abs0
-    assert by_name_0n["Kramár Branislav"]["participation_rate"] == 0.0
-    assert by_name_0["Kramár Branislav"]["participation_rate"] == 0.5
+    assert by_name_0n["Branislav Kramár"]["participation_rate"] == 0.0
+    assert by_name_0["Branislav Kramár"]["participation_rate"] == 0.5
 
     # Session trends & votes bundle & cross-city summary
     assert len(ov_abs0n["session_trends"]) == 1
@@ -136,7 +136,7 @@ def test_end_to_end_processing_and_site_bundle(tmp_path: Path) -> None:
             / "terms"
             / "2022-2026"
             / "councilors"
-            / f"{by_name_0n['Kramár Branislav']['councilor_key']}.json"
+            / f"{by_name_0n['Branislav Kramár']['councilor_key']}.json"
         ).read_text(encoding="utf-8")
     )
     assert profile["vote_statuses"].keys() == {v["vote_id"] for v in votes_bundle["votes"]}
@@ -328,7 +328,7 @@ def test_nobody_is_absent_before_the_oath(tmp_path: Path) -> None:
             "vote_number": vote_number,
             "records": [
                 {"councilor_name": "Fuzák Juraj", "status": status},
-                {"councilor_name": "Jana Nová", "status": "NEPRITOMNY"},
+                {"councilor_name": "Nová Eva", "status": "NEPRITOMNY"},
             ],
         }
         write_session(raw_dir, number, term, {}, session_date=day, votes=[vote])
@@ -336,10 +336,10 @@ def test_nobody_is_absent_before_the_oath(tmp_path: Path) -> None:
     process_jurisdiction("trnava", tmp_path / "raw", tmp_path / "processed")
     rows = read_attendance(tmp_path / "processed", "trnava")
     # Fuzák took the oath on 13 December 2022 after vote 2, and was absent once since then
-    now = rows["2022-2026", "Fuzák Juraj"]
+    now = rows["2022-2026", "Juraj Fuzák"]
     assert (now["total_votes"], now["votes_for"], now["votes_absent"]) == (2, 1, 1)
-    assert rows["2018-2022", "Fuzák Juraj"]["votes_absent"] == 1
-    assert rows["2022-2026", "Jana Nová"]["votes_absent"] == 5
+    assert rows["2018-2022", "Juraj Fuzák"]["votes_absent"] == 1
+    assert rows["2022-2026", "Eva Nová"]["votes_absent"] == 5
 
 
 def test_vote_under_a_misspelled_name_replaces_the_derived_absence(tmp_path: Path) -> None:
@@ -353,14 +353,93 @@ def test_vote_under_a_misspelled_name_replaces_the_derived_absence(tmp_path: Pat
     assert rows["2018-2022", "Zuzana Tkáčová"]["total_votes"] == 1
 
 
+def shown_names(
+    tmp_path: Path, slug: str, votes: list[list[str]], listed: tuple[str, ...] = (), **extra
+) -> dict[str, set[str]]:
+    """Process one session per list of names and return the shown names by key."""
+    raw_dir = tmp_path / "raw" / slug
+    for number, names in enumerate(votes, start=1):
+        write_session(raw_dir, number, "2022-2026", dict.fromkeys(names, "ZA"), **extra)
+    entries = [{"full_name": n, "group": None, "term_id": "2022-2026"} for n in listed]
+    (raw_dir / "councilors.json").write_text(json.dumps({"councilors": entries}), encoding="utf-8")
+    process_jurisdiction(slug, tmp_path / "raw", tmp_path / "processed")
+    path = tmp_path / "processed" / slug / "councilor_votes.jsonl"
+    shown: dict[str, set[str]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        shown.setdefault(row["councilor_key"], set()).add(row["councilor_name"])
+    return shown
+
+
+def test_a_person_has_one_name_without_degrees_in_all_votes(tmp_path: Path) -> None:
+    votes = [
+        [
+            "Mgr. Lucia Gurbaľová",
+            "dac. PhDr. Branislav Kováčik, PhD.",
+            "PhD., LL. M. Mgr. Denis Cáder",
+        ],
+        ["Mgr. Lucia Gurbáľová", "doc. PhDr. Branislav Kováčik", "Mgr. Denis Cáder"],
+        ["Mgr. Lucia Gurbáľová", "Mgr. Magdaléna Kováč Mergová"],
+    ]
+    assert shown_names(tmp_path, "ksk", votes) == {
+        "gurbalova-lucia": {"Lucia Gurbáľová"},
+        "branislav-kovacik": {"Branislav Kováčik"},
+        "cader-denis": {"Denis Cáder"},
+        "kovac-magdalena-mergova": {"Magdaléna Kováč Mergová"},
+    }
+
+
+def test_equally_frequent_spellings_prefer_diacritics(tmp_path: Path) -> None:
+    votes = [["Peter Steinhubl"], ["Peter Steinhübl"]]
+    assert shown_names(tmp_path, "ksk", votes) == {"peter-steinhubl": {"Peter Steinhübl"}}
+
+
+def test_reports_sorted_by_surname_show_the_first_name_first(tmp_path: Path) -> None:
+    # Prešov, 2015 to 2018. Who has no degree is turned like the others in the vote, and the
+    # absence derived for the second session copies the name in the order of the first one.
+    by_surname = ["Hudáč Juraj, Ing.", "Ďurišin, PhD. Martin, PhDr.", "Janko Vasiľ"]
+    votes = [by_surname, ["Ing. Juraj Hudáč", "PhDr. Martin Ďurišin"], by_surname]
+    assert shown_names(tmp_path, "presov", votes, absences_inferred=True) == {
+        "hudac-juraj": {"Juraj Hudáč"},
+        "durisin-martin": {"Martin Ďurišin"},
+        "janko-vasil": {"Vasiľ Janko"},
+    }
+
+
+def test_councils_that_always_write_the_surname_first(tmp_path: Path) -> None:
+    votes = [["Agócs Kőrösi Ildikó", "Viola Miklós"]]
+    assert shown_names(tmp_path, "nsk", votes, listed=("Agócs Kőrösi Ildikó",)) == {
+        "agocs-ildiko-korosi": {"Ildikó Agócs Kőrösi"},
+        "miklos-viola": {"Miklós Viola"},
+    }
+    # The page of the councilors of Trnava has the first name first
+    votes = [["Karol Peter", "Šarmír Juraj"]]
+    assert shown_names(tmp_path, "trnava", votes, listed=("Peter Karol",)) == {
+        "karol-peter": {"Peter Karol"},
+        "juraj-sarmir": {"Juraj Šarmír"},
+    }
+
+
+def test_list_of_councilors_decides_the_spelling(tmp_path: Path) -> None:
+    votes = [["Marek Kandrac"], ["Marek Kandrac"]]
+    listed = ("Mgr. Marek Kandráč",)
+    assert shown_names(tmp_path, "zsk", votes, listed) == {"kandrac-marek": {"Marek Kandráč"}}
+
+
+def test_name_that_looks_like_a_degree_is_kept(tmp_path: Path) -> None:
+    assert shown_names(tmp_path, "bbsk", [["Enikö Mag Fodor"]]) == {
+        "eniko-fodor": {"Enikö Mag Fodor"}
+    }
+
+
 def test_changed_surname_does_not_split_a_person(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "zilina"
     write_session(raw_dir, 1, "2022-2026", {"Mgr. Jana Filipová": "ZA"})
     write_session(raw_dir, 2, "2022-2026", {"Mgr. Jana Barčák Filipová": "PROTI"})
     process_jurisdiction("zilina", tmp_path / "raw", tmp_path / "processed")
     rows = read_attendance(tmp_path / "processed", "zilina")
-    assert list(rows) == [("2022-2026", "Mgr. Jana Barčák Filipová")]
-    assert rows["2022-2026", "Mgr. Jana Barčák Filipová"]["total_votes"] == 2
+    assert list(rows) == [("2022-2026", "Jana Barčák Filipová")]
+    assert rows["2022-2026", "Jana Barčák Filipová"]["total_votes"] == 2
 
 
 def test_rebuild_removes_profiles_of_people_no_longer_in_the_data(tmp_path: Path) -> None:

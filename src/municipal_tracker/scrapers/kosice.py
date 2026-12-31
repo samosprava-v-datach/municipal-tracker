@@ -12,7 +12,7 @@ import pymupdf
 from bs4 import BeautifulSoup
 
 from ..models import CouncilorMeta, CouncilorVote, RawSession, RawVote, VoteStatus
-from ..processing import TITLES_RE, strip_diacritics
+from ..processing import TITLES_RE, name_token_key, strip_diacritics
 from .base import BaseScraper, SessionStub
 
 logger = logging.getLogger(__name__)
@@ -39,10 +39,17 @@ _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 # from ordinary text such as "podľa návrhu p. Špaka za ...".
 _DECLARED_BALLOT = r"[\s,–-]*\b(ZA|PROTI|ZDRZAL SA)\b"
 
-# Vote reports on the city site, one vote per page
+# Typos in the open data: name of the session -> name at
+# https://www.kosice.sk/mesto/samosprava/mestske-zastupitelstvo/2022-2026
+_SESSION_NAME_CORRECTIONS = {
+    "XXXVIII. (mimoriedne) zasadnutie MZ": "XXXVIII. (mimoriadne) zasadnutie MZ",
+}
+
+# Vote reports on the city site, one vote per page. A line with only a number ends the title just
+# before "Za hlasovalo", otherwise it belongs to the title: "... na sezónu 2026 -\n2027".
 _PAGE_HEAD_RE = re.compile(
     r"^Výsledok hlasovania č\.\s*(\d+)\s*-\s*Bod č\.\s*(.*?)\s+-\s+(.*?)\s*"
-    r"^(?:\(Poznámka:\s*(.*?)\)\s*$|\d+\s*$|Za hlasovalo)",
+    r"^(?:\(Poznámka:\s*(.*?)\)\s*$|(?:\d+\s+)?Za hlasovalo)",
     re.M | re.S,
 )
 _ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50}
@@ -107,6 +114,35 @@ def pdf_page_texts(content: bytes) -> list[str]:
         return [page.get_text() for page in doc]
 
 
+def _read_rows(table: str) -> tuple[list[tuple[str, str, str]], int]:
+    """Return (name, club, ballot) of each councilor, and the number of rows in the table."""
+    found: list[tuple[str, str, str]] = []
+    cells: list[str] = []
+    rows, in_row = 0, False
+    for line in (ln.strip() for ln in table.splitlines()):
+        if line.isdigit() and not cells:
+            # Row number, then the number of the voting card, which absent councilors lack
+            rows += not in_row
+            in_row = True
+        elif line and normalize_ke_status(line)[0] is None:
+            cells.append(line)
+        elif line and cells:
+            name = " ".join(TITLES_RE.sub(" ", cells[0]).split()).strip(" ,.")
+            found.append((name.split(",")[0].strip(), " ".join(cells[1:]), line))
+            cells, in_row = [], False
+    return found, rows
+
+
+def printed_clubs(pages: list[str]) -> dict[str, str]:
+    """Return the clubs in the vote reports, which print them only for some councilors."""
+    return {
+        name: club
+        for text in pages
+        for name, club, _ in _read_rows(text.partition("Hlasoval(a)")[2])[0]
+        if club
+    }
+
+
 def parse_kosice_vote_pages(
     pages: list[str], *, pdf_url: str, session_id: str, jurisdiction_slug: str = "kosice"
 ) -> tuple[list[RawVote], list[str]]:
@@ -122,23 +158,12 @@ def parse_kosice_vote_pages(
             continue
         number = int(head[1])
         note = " ".join((head[4] or "").split())
-        records: list[CouncilorVote] = []
-        cells: list[str] = []
-        rows, in_row = 0, False
-        for line in (ln.strip() for ln in table.splitlines()):
-            if line.isdigit() and not cells:
-                # Row number, then the number of the voting card, which absent councilors lack
-                rows += not in_row
-                in_row = True
-            elif line and normalize_ke_status(line)[0] is None:
-                cells.append(line)
-            elif line and cells:
-                name = " ".join(TITLES_RE.sub(" ", cells[0]).split()).strip(" ,.")
-                name = name.split(",")[0].strip()
-                record = _make_record(name, name.split(" ", 1)[-1], line, note)
-                if record:
-                    records.append(record)
-                cells, in_row = [], False
+        ballots, rows = _read_rows(table)
+        records = [
+            record
+            for name, _, ballot in ballots
+            if (record := _make_record(name, name.split(" ", 1)[-1], ballot, note))
+        ]
         if not records or len(records) != rows:
             warnings.append(f"Vote {number} skipped: read {len(records)} of {rows} rows, {pdf_url}")
             continue
@@ -203,6 +228,7 @@ def build_kosice_sessions_for_term(
 
         snum = str(row.get("zasadnutie_cislo") or "").strip() or "0"
         sname = " ".join(str(row.get("zasadnutie_nazov") or "").split())
+        sname = _SESSION_NAME_CORRECTIONS.get(sname, sname)
         sdate = parse_ke_date(row.get("hlasovanie_datum"))
         session_id = f"{term_id}-z{snum}"
 
@@ -312,7 +338,7 @@ class KosiceScraper(BaseScraper):
     from the vote reports on the city site.
     """
 
-    parser_version = 2
+    parser_version = 3
 
     def __init__(self, *args, page_size: int = 2000, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -436,7 +462,34 @@ class KosiceScraper(BaseScraper):
             logger.warning("[kosice] No sessions listed at %s", list_url)
         return list(found.values())
 
+    def _save_printed_clubs(self, term_id: str, clubs: dict[str, str], source_url: str) -> None:
+        """Add the clubs of councilors who are not in the open data yet, such as substitutes."""
+        listed = [c for c in self._councilors_cache if c.term_id == term_id]
+        known = {name_token_key(c.full_name) for c in listed}
+        added = []
+        for name, printed in clubs.items():
+            if name_token_key(name) in known:
+                continue
+            # The reports cut long names: "Koalícia PS, Demokrati, Za ľudí,"
+            matches = {c.group for c in listed if c.group and c.group.startswith(printed)}
+            if len(matches) != 1:
+                logger.warning("[kosice] Unknown club %r of %s", printed, name)
+                continue
+            added.append(
+                CouncilorMeta(
+                    councilor_id=re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-"),
+                    full_name=name,
+                    group=matches.pop(),
+                    email=None,
+                    term_id=term_id,
+                    source_url=source_url,
+                )
+            )
+        if added:
+            self._save_councilors(added)
+
     def _fetch_from_city_site(self, client: httpx.Client, stub: SessionStub) -> RawSession:
+        term_id, _, number = stub.session_id.rpartition("-z")
         votes: dict[int, RawVote] = {}
         warnings: list[str] = []
         for page_url in self._city_pages[stub.session_id]:
@@ -446,8 +499,10 @@ class KosiceScraper(BaseScraper):
             for pdf_url in dict.fromkeys(str(a["href"]) for a in links):
                 pdf = client.get(pdf_url)
                 pdf.raise_for_status()
+                pages = pdf_page_texts(pdf.content)
+                self._save_printed_clubs(term_id, printed_clubs(pages), pdf_url)
                 parsed, pdf_warnings = parse_kosice_vote_pages(
-                    pdf_page_texts(pdf.content),
+                    pages,
                     pdf_url=pdf_url,
                     session_id=stub.session_id,
                     jurisdiction_slug=self.jurisdiction.slug,
@@ -455,7 +510,6 @@ class KosiceScraper(BaseScraper):
                 warnings.extend(pdf_warnings)
                 for vote in parsed:
                     votes.setdefault(vote.vote_number, vote)
-        term_id, _, number = stub.session_id.rpartition("-z")
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,
             session_id=stub.session_id,

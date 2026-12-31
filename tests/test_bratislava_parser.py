@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from municipal_tracker.registry import get_jurisdiction
 from municipal_tracker.scrapers.base import SessionStub
@@ -41,12 +42,25 @@ def test_parse_listing_and_overview() -> None:
     overview_html = """
     <a href="/msz-zasadnutie-10122026/?rokovanie_tab_359212=2">Hlasovania</a>
     <a href="/data/att/cdb/170695.bb15f3.pdf">Zápisnica 10.12. 2026</a>
-    <table>
-      <tr>
-        <td><a href="/msz-zasadnutie-10122026/bod-1/">Zloženie sľubu poslanca</a></td>
-        <td><a href="/data/att/801/168752.e37d63.pdf">Materiál</a></td>
-      </tr>
-    </table>
+    <ol class="program-list">
+      <li>
+        <h3><span class="item-point">1.</span>
+          <a class="item-title" href="/msz-zasadnutie-10122026/bod-1/">Zloženie sľubu poslanca</a>
+        </h3>
+        <div class="item-box"><span class="item-grp-title">Materiály</span>
+          <ul><li class="att"><a href="/data/att/801/168751.aa.pdf">Výpis z komisie</a></li>
+          <li class="att"><a href="/data/att/801/168752.e37d63.pdf">MsZ_Zloženie sľubu</a></li>
+          <li class="att"><a href="/data/att/801/168753.bb.pdf">Upravený návrh</a></li></ul>
+        </div>
+      </li>
+      <li>
+        <h3><span class="item-point">2.</span>
+          <a class="item-title" href="/msz-zasadnutie-10122026/bod-2/">Rôzne</a></h3>
+        <div class="item-box"><span class="item-grp-title">Prílohy</span>
+          <ul><li class="att"><a href="/data/att/802/1.cc.pdf">Stanovisko</a></li></ul>
+        </div>
+      </li>
+    </ol>
     """
     hl_url, min_url, bod_map = parse_session_overview(overview_html)
     assert hl_url and "rokovanie_tab_359212=2" in hl_url
@@ -55,6 +69,7 @@ def test_parse_listing_and_overview() -> None:
         "Bod 1: Zloženie sľubu poslanca",
         "https://zastupitelstvo.bratislava.sk/data/att/801/168752.e37d63.pdf",
     )
+    assert bod_map["2"] == ("Bod 2: Rôzne", None)
 
 
 def test_parse_votes_page_and_councilor_profile() -> None:
@@ -119,6 +134,35 @@ def test_parse_votes_page_and_councilor_profile() -> None:
     assert meta is not None
     assert meta.full_name == "Mgr. Antalová Plavuchová Lenka"
     assert meta.group == "Team Bratislava, PS, SaS, Demokrati"
+
+
+@pytest.mark.parametrize(
+    ("heading", "title", "agenda"),
+    [
+        ("Hlasovanie číslo 3", "3", None),
+        (
+            "Hlasovanie číslo 5 Bod: 1 Uznesenie: Uznesenie 5/2026",
+            "Uznesenie 5/2026",
+            "Bod 1: Sľub",
+        ),
+        ("Hlasovanie číslo 6 Uznesenie: Uznesenie MsZ 1038/2025", "Uznesenie MsZ 1038/2025", None),
+        ("Hlasovanie číslo 7 Bod: 1", "Hlasovanie", "Bod 1: Sľub"),
+        (
+            "Hlasovanie číslo 8 Bod: 1 Uznesenie: Návrh Poznámka: skrátenie",
+            "skrátenie",
+            "Bod 1: Sľub",
+        ),
+        ("Hlasovanie číslo 9 Poznámka: zaradenie za Bod: 1", "zaradenie za Bod: 1", None),
+    ],
+)
+def test_vote_title_leaves_out_number_and_agenda_item(heading, title, agenda) -> None:
+    html = f"""
+    <div class="panel panel-window hlasovania"><div class="panel-heading">{heading}</div>
+      <div class="hlasovanie-za"><ul class="poslanci"><li>Ján Hrčka</li></ul></div></div>"""
+    votes, _ = parse_votes_page(
+        html, session_id="s", page_url="u", bod_map={"1": ("Bod 1: Sľub", None)}
+    )
+    assert (votes[0].title, votes[0].agenda_item) == (title, agenda)
 
 
 def _listing(*dates: str) -> str:

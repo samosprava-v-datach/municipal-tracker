@@ -33,6 +33,9 @@ _PAGE_FURNITURE_RE = re.compile(
     r"|.*H\.E\.R\..*|.*A\.S\.Partner.*)$",
     re.I,
 )
+# Printed at the edge of a page: its number or the date of printing. Elsewhere in a title such a
+# line is text: the end of a wrapped title, or a cell of a table quoted in it.
+_NUMBER_OR_DATE_RE = re.compile(r"^(?:\d+(?:\s*/\s*\d+)?|\d+\.\s?\d+\.\s?\d{4})$")
 # "Za: 17" is a printed total; a bare "Za:" opens the list of councilors.
 _TALLY_RE = re.compile(
     r"^((?:hlasovali\s+)?(?:za|proti)|zdr[žz]al[io]? sa|nehlasoval[io]?|pr[íi]tomn[íi]|celkom|spolu"
@@ -91,6 +94,12 @@ _NOISE_PATTERNS = (
 # Two cells in one string: a run of spaces, or an academic title that precedes a name.
 _LEADING_TITLE = r"(?:Mgr|Ing|Bc|MUDr|MDDr|MVDr|JUDr|PhDr|PaedDr|RNDr|ThDr|doc|prof)\b"
 _TITLE_START_RE = re.compile(_LEADING_TITLE)
+# Degrees written after a name, unlike those above, or the comma before them
+_TRAILING_DEGREES_RE = re.compile(
+    r"\s*,\s*$|[\s,]*(?:(?:Ph\.?\s?D|CSc|DrSc|MBA|DBA|MPH|MHA|MPA|MSc|LL\.?(?:\s?M)?|M(?=\.\s*$)|Dis\.?\s?art"
+    r"|B\.S\.B\.A)\b[\s.,]*)+",
+    re.I,
+)
 _CELL_BOUNDARY_RE = re.compile(rf"(?=\s{{2,}}\S)|(?=\s{_LEADING_TITLE})")
 _BAD_CHARS_RE = re.compile(r'["„“”\'():/\\–—]| - | -$|^-')
 
@@ -147,24 +156,47 @@ def _name_words(text: str) -> int:
     return len([w for w in re.findall(r"[^\W\d_]+", TITLES_RE.sub(" ", text)) if len(w) >= 2])
 
 
+def _ends_title(text: str) -> bool:
+    """Tell whether the results of a vote start here. A bare "Spolu:" may be part of a title."""
+    tally = _TALLY_RE.match(text)
+    if tally:
+        return bool(tally[2]) or tally[1].casefold() in _SECTIONS
+    return bool(_BODY_INTRO_RE.match(text))
+
+
 def _read_lines(doc: pymupdf.Document, *, visual_order: bool = False) -> list[_Line]:
     """Return non-empty text lines without page headers and footers.
 
     By default lines keep the order in which they are stored, which is normally the reading order.
     `visual_order` sorts them from the top of the page instead.
     """
-    lines: list[tuple[int, str, list[dict]]] = []
+
+    def is_bold(span: dict) -> bool:
+        return "bold" in span["font"].lower() or bool(span["flags"] & 16)
+
+    found: list[tuple[int, str, list[dict], bool]] = []
     for page_idx, page in enumerate(doc, start=1):
         for block in page.get_text("dict")["blocks"]:
             for line in block.get("lines", []):
                 text = " ".join("".join(sp["text"] for sp in line["spans"]).split())
-                if text and not _PAGE_FURNITURE_RE.match(text):
-                    lines.append((page_idx, text, [s for s in line["spans"] if s["text"].strip()]))
+                if text:
+                    spans = [s for s in line["spans"] if s["text"].strip()]
+                    in_margin = not 0.04 < spans[0]["bbox"][1] / page.rect.height < 0.91
+                    found.append((page_idx, text, spans, in_margin))
     if visual_order:
-        lines.sort(key=lambda ln: (ln[0], round(ln[2][0]["bbox"][1]), ln[2][0]["bbox"][0]))
+        found.sort(key=lambda ln: (ln[0], round(ln[2][0]["bbox"][1]), ln[2][0]["bbox"][0]))
 
-    def is_bold(span: dict) -> bool:
-        return "bold" in span["font"].lower() or bool(span["flags"] & 16)
+    lines: list[tuple[int, str, list[dict]]] = []
+    in_title = False
+    for page_idx, text, spans, in_margin in found:
+        if _VOTE_NUM_RE.match(text) or (_ITEM_NUM_RE.match(text) and is_bold(spans[0])):
+            in_title = True
+        elif _ends_title(text):
+            in_title = False
+        elif _PAGE_FURNITURE_RE.match(text):
+            if in_margin or not in_title or not _NUMBER_OR_DATE_RE.match(text):
+                continue
+        lines.append((page_idx, text, spans))
 
     # Some exports drop the bold flag; there the vote heading reveals which font is the bold one.
     bold_fonts: set[str] = set()
@@ -202,6 +234,21 @@ def _cell_above(cells: list[_Cell], line: _Line) -> _Cell | None:
     return max((c for c in column if c.page == line.page - 1), key=lambda c: c.y, default=None)
 
 
+def _take_degrees(cell: _Cell, sp: _Span) -> _Span | None:
+    """Add the degrees that a span starts with to the complete name before it, return the rest."""
+    m = _TRAILING_DEGREES_RE.match(sp.text)
+    if not m or not (cell.has_surname or _name_words(cell.text) >= 2):
+        return sp
+    rest = sp.text[m.end() :]
+    # Some lists print "MBA Peter Hošták", so only a comma tells whose degree it is.
+    if rest and not cell.text.rstrip().endswith(",") and not m[0].lstrip().startswith(","):
+        return sp
+    x = sp.x0 + (sp.x1 - sp.x0) * m.end() / len(sp.text)
+    cell.text += f" {m[0]}"
+    cell.x0, cell.x1 = min(cell.x0, sp.x0), max(cell.x1, x)
+    return replace(sp, text=rest, x0=x) if rest else None
+
+
 def _split_unstyled(line: _Line) -> list[_Cell]:
     """Split a line without bold surnames into cells, which may share a single text span."""
     cells: list[_Cell] = []
@@ -210,7 +257,12 @@ def _split_unstyled(line: _Line) -> list[_Cell]:
         x = sp.x0
         for piece in _CELL_BOUNDARY_RE.split(sp.text):
             end = x + width * len(piece)
-            if cells and min(_name_words(cells[-1].text), _name_words(piece)) < 2:
+            previous = cells[-1].text if cells else ""
+            # "JUDr." after a complete name belongs to the next one, except in "Sova Roman, Ing."
+            starts_name = _name_words(piece) >= 2 or (
+                _TITLE_START_RE.match(piece.lstrip()) and not previous.rstrip().endswith(",")
+            )
+            if cells and not (starts_name and _name_words(previous) >= 2):
                 cells[-1].text += piece
                 cells[-1].x1 = end
             else:
@@ -251,6 +303,13 @@ def _extract_names(lines: list[_Line]) -> list[str]:
         if line.text.isupper() and _name_words(line.text) >= 2:
             continue  # agenda heading such as "VECNÉ BREMENÁ" below the list
         above = _cell_above(cells, line)
+        if above and (rest := _take_degrees(above, line.spans[0])) is not line.spans[0]:
+            above.page, above.y = line.page, line.y
+            spans = [rest, *line.spans[1:]] if rest else line.spans[1:]
+            if not spans:
+                continue
+            line = replace(line, spans=spans, text=" ".join("".join(s.text for s in spans).split()))
+            above = _cell_above(cells, line)
         if above and not above.has_surname and _name_words(above.text) < 2:
             joins = True
         elif styled:
@@ -273,6 +332,8 @@ def _extract_names(lines: list[_Line]) -> list[str]:
         if current is None and line.spans[0].bold:
             continue
         for sp in _split_unstyled_names(line.spans):
+            if current and not sp.bold and (sp := _take_degrees(current, sp)) is None:
+                continue
             if current is None or (current.has_surname and not sp.bold):
                 current = _Cell("", line.page, sp.y, sp.x0, sp.x1)
                 cells.append(current)
@@ -281,7 +342,7 @@ def _extract_names(lines: list[_Line]) -> list[str]:
             current.page, current.y = line.page, sp.y
             current.x0, current.x1 = min(current.x0, sp.x0), max(current.x1, sp.x1)
 
-    names = [" ".join(c.text.split()).strip(" ,;:") for c in cells]
+    names = [" ".join(c.text.split()).replace(" ,", ",").strip(" ,;:") for c in cells]
     return [n for n in names if is_valid_person_name(n)]
 
 

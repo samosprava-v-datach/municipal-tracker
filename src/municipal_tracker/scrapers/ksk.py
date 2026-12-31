@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 
 from ..models import CouncilorVote, RawSession, RawVote, VoteStatus
 from .base import BaseScraper, SessionStub
+from .nsk import parse_nsk_date
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,11 @@ KSK_HOST = "https://dz2fe.vucke.sk"
 KSK_INDEX_URL = f"{KSK_HOST}/Home/Zasadnutia"
 
 _DATE_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
+# "Zápisnica zo 4. zasadnutia ... konaného dňa 21. apríla 2023 s pokračovaním 24. apríla 2023"
+_MINUTES_HEAD_RE = re.compile(
+    r"Zápisnica\s+zo?\s+(?:(\d+)\.|ustanovujúceho)\s.{0,150}?konaného\s+dňa\s+(.{0,20}?\d{4})",
+    re.I | re.S,
+)
 # The header above the table, top to bottom: title, optional note, session and date. Title and
 # note may wrap.
 _VOTE_HEAD_RE = re.compile(
@@ -80,6 +86,22 @@ def parse_ksk_date(text: str) -> str | None:
         return None
     d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
     return f"{y:04d}-{mo:02d}-{d:02d}"
+
+
+def is_ksk_minutes(pdf_bytes: bytes, session_number: str | None, session_date: str | None) -> bool:
+    """Tell whether the document is the minutes of the session.
+
+    For minutes that are not published yet, the portal returns a PDF with an error message.
+    """
+    if pdf_bytes[:4] != b"%PDF":
+        return False
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+        m = _MINUTES_HEAD_RE.search(doc[0].get_text("text"))
+    return (
+        m is not None
+        and (m[1] or "1") == session_number  # the constituent session is the first of the term
+        and parse_nsk_date(m[2]) == session_date
+    )
 
 
 def decode_arial_glyphs(text: str) -> str:
@@ -219,7 +241,7 @@ def parse_ksk_vote_pdf(
 class KskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Košického samosprávneho kraja (dz2fe.vucke.sk)."""
 
-    parser_version = 4
+    parser_version = 5
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=60.0, **kwargs)
@@ -275,7 +297,8 @@ class KskScraper(BaseScraper):
             )
             dt = parse_ksk_date(txt)
             if dt:
-                info["date"] = dt
+                # The day of a continuation follows in the next column
+                info["date"] = info["date"] or dt
             elif txt and not info["label"]:
                 info["label"] = txt
 
@@ -326,6 +349,12 @@ class KskScraper(BaseScraper):
         else:
             warnings.append(f"DownloadVotingList returned HTTP {resp.status_code} (not a ZIP)")
 
+        minutes_url = f"{KSK_HOST}/downloadZapisnica.ashx?ID={stub.session_id}"
+        minutes = client.get(minutes_url)
+        has_minutes = minutes.status_code == 200 and is_ksk_minutes(
+            minutes.content, snum, stub.session_date
+        )
+
         return RawSession(
             jurisdiction_slug=self.jurisdiction.slug,
             session_id=stub.session_id,
@@ -334,7 +363,7 @@ class KskScraper(BaseScraper):
             session_date=stub.session_date,
             title=stub.title,
             source_url=stub.source_url,
-            minutes_url=None,
+            minutes_url=minutes_url if has_minutes else None,
             resolutions_url=f"{KSK_HOST}/Home/DownloadResolution?id_session={stub.session_id}",
             video_url=None,
             fetched_at_utc=datetime.now(UTC).isoformat(),

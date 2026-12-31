@@ -7,7 +7,8 @@ import pymupdf
 
 from municipal_tracker.registry import get_jurisdiction
 from municipal_tracker.scrapers.base import SessionStub
-from municipal_tracker.scrapers.trencin import TrencinScraper
+from municipal_tracker.scrapers.pdf_voting import parse_slovak_voting_pdf
+from municipal_tracker.scrapers.trencin import TrencinScraper, add_ballots_without_surname
 
 VOTE_LINES = """HLASOVANIE POSLANCOV
 Číslo hlasovania: 1
@@ -138,3 +139,34 @@ def test_votes_before_a_late_oath_are_not_absences(tmp_path: Path) -> None:
         {r.councilor_name for r in v.records if r.status == "NEPRITOMNY"} for v in session.votes
     ]
     assert absent == [{"Mgr. Miloslav Baco"}, set(), {"Mgr. Zuzana Mišáková"}]
+
+
+def test_councilor_printed_without_a_surname_did_not_vote_and_the_missing_one_was_absent() -> None:
+    # 24 January 2024, vote 8: "Eva" is Eva Struhárová, Gabriel is in no list.
+    def vote(number: int, *names: str) -> str:
+        lines = VOTE_LINES.replace("hlasovania: 1", f"hlasovania: {number}")
+        lines = lines.replace("Nehlasovali: 0", f"Nehlasovali: {len(names)}")
+        return "\n".join([lines, "Nehlasovali:", *names])
+
+    def parse(session_id: str) -> tuple[list[dict[str, str]], list[str]]:
+        pages = "\n".join([vote(7, "Eva Struhárová", "Dominik Gabriel"), vote(8, "Eva")])
+        # The identifier of the real vote ends with its number and position, both 8.
+        pages = "\n".join([*(vote(n, "Eva Struhárová") for n in range(1, 7)), pages])
+        votes, warnings = parse_slovak_voting_pdf(
+            _pdf(pages), session_id=session_id, voting_pdf_url="u", jurisdiction_slug="trencin"
+        )
+        votes, warnings = add_ballots_without_surname(votes, warnings)
+        return [{r.councilor_name: r.status for r in v.records} for v in votes], warnings
+
+    ballots, warnings = parse("1217-mestske-zastupitelstvo-datum-2024-01-24")
+    assert warnings == []
+    assert ballots[7] == {
+        "Mgr. Miloslav Baco": "ZA",
+        "Ing. Drahoslav Bočák": "ZA",
+        "Eva Struhárová": "NEHLASOVAL",
+        "Dominik Gabriel": "NEPRITOMNY",
+    }
+    # Any other vote stays incomplete: nobody is guessed.
+    ballots, warnings = parse("1")
+    assert len(ballots[7]) == 2
+    assert "document states 1" in warnings[0]
