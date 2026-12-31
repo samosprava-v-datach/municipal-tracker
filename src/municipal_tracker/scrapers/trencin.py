@@ -70,12 +70,12 @@ def parse_trencin_listing(html_text: str, *, min_date: str = "2022-11-01") -> li
 
 def parse_trencin_session_links(
     html_text: str,
-) -> tuple[list[str], str | None, str | None]:
-    """Extract (voting_pdfs, minutes_pdf_url, resolutions_pdf_url) from a session detail page."""
+) -> tuple[list[str], str | None, list[str]]:
+    """Extract (voting_pdfs, minutes_pdf_url, resolutions_pdf_urls) from a session detail page."""
     soup = BeautifulSoup(html_text, "lxml")
     voting_pdfs = find_voting_pdf_urls(soup, BASE_URL)
     minutes_pdf: str | None = None
-    resolutions_pdf: str | None = None
+    resolutions_pdfs: list[str] = []
 
     for a in soup.select("a[href$='.pdf']"):
         href = urljoin(BASE_URL, str(a["href"]))
@@ -88,10 +88,10 @@ def parse_trencin_session_links(
         ):
             minutes_pdf = href
         # Materials of agenda items ("bod-13-Navrh-na-zmenu-uznesenia") also name resolutions.
-        elif not resolutions_pdf and low_href.rsplit("/", 1)[-1].startswith("uznesenia"):
-            resolutions_pdf = href
+        elif low_href.rsplit("/", 1)[-1].startswith("uznesenia") and href not in resolutions_pdfs:
+            resolutions_pdfs.append(href)
 
-    return voting_pdfs, minutes_pdf, resolutions_pdf
+    return voting_pdfs, minutes_pdf, resolutions_pdfs
 
 
 def find_attendance_pdf_url(html_text: str) -> str | None:
@@ -173,7 +173,11 @@ class TrencinScraper(BaseScraper):
     def fetch_session(self, client: httpx.Client, stub: SessionStub) -> RawSession:
         resp = client.get(stub.source_url)
         resp.raise_for_status()
-        voting_pdfs, minutes_pdf, resolutions_pdf = parse_trencin_session_links(resp.text)
+        voting_pdfs, minutes_pdf, resolutions_pdfs = parse_trencin_session_links(resp.text)
+        # Some resolutions are in parts or have an extract. The session page lists all files.
+        resolutions_url = resolutions_pdfs[0] if resolutions_pdfs else None
+        if len(resolutions_pdfs) > 1:
+            resolutions_url = stub.source_url
 
         votes: list[RawVote] = []
         warnings: list[str] = []
@@ -207,7 +211,7 @@ class TrencinScraper(BaseScraper):
             title=stub.title,
             source_url=stub.source_url,
             minutes_url=minutes_pdf,
-            resolutions_url=resolutions_pdf,
+            resolutions_url=resolutions_url,
             video_url=None,
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,
