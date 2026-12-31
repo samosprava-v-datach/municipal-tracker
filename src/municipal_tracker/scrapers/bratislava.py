@@ -213,12 +213,17 @@ def parse_votes_page(
         agenda_item: str | None = None
         materials: list[tuple[str, str]] = []
         m_bod = _BOD_IN_HEADING_RE.search(fields)
+        if m_bod is None:
+            # The heading names no item numbered 0, only its resolution links to "/bod-0/".
+            link = heading.select_one("a[href*='/bod-']")
+            m_bod = _BOD_SLUG_RE.search(urlparse(str(link["href"])).path) if link else None
         bod_code = m_bod.group(1).casefold() if m_bod else ""
         if bod_code in bod_map:
             agenda_item, materials = bod_map[bod_code]
 
-        if note.strip():
-            vote_title = note.strip()
+        note = note.strip()
+        if len(note) > 2:  # "n" and "zm" are notes that somebody did not finish
+            vote_title = note
         elif m_resolution := _HEADING_RESOLUTION_RE.search(fields):
             vote_title = m_resolution.group(1).strip()
         else:
@@ -315,7 +320,7 @@ def parse_councilor_profile(
 class BratislavaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo hl. m. SR Bratislavy (zastupitelstvo.bratislava.sk)."""
 
-    parser_version = 4
+    parser_version = 5
 
     def __init__(self, *args, max_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)

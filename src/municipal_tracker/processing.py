@@ -118,6 +118,9 @@ LAST_VOTE_BEFORE_OATH: dict[str, dict[str, tuple[str, int]]] = {
     "zsk": {
         "Magdaléna Zmarzláková": ("2024-02-26", 3),
         "Ján Blcháč": ("2026-12-14", 17),  # had not taken the oath by the end of the session
+        # Miroslav Dráb is absent in vote 1 of that session, but he took the oath before it. The
+        # oath is item 2 of the programme, yet the recording has it at 7:11 and vote 1 at 20:12:
+        # https://www.youtube.com/live/tmSs8zHMP_E
     },
 }
 # Bullets of symbol fonts have codes that no other font can show

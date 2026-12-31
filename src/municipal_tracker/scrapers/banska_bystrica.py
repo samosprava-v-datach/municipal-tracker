@@ -30,6 +30,9 @@ FIRST_DATE = "2018-11-15"  # start of the oldest term collected
 _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
 _ATTENDANCE_RE = re.compile(r"účasť|ucast|doch[áa]dzka", re.I)
 _EXTRAORDINARY_RE = re.compile(r"\bmim\b|mimoriadn", re.I)
+# File names "UZNESENIA MSZ BB 24.6.2025.PDF" and "UZN.MSZ - MIM.MAREC - NA INTERNET.PDF". The same
+# column has annexes ("PRÍLOHA K UZN. Č. 643-2025") and corrections ("OPRAVA UZNESENIA MSZ.PDF").
+_RESOLUTIONS_RE = re.compile(r'súbor "uzn', re.I)
 
 _HEADING_RE = re.compile(
     r"VÝSLEDOK HLASOVANIA\s*č\s*\.\s*(\d[\d ]*?)\s*[-–]\s*BOD\s*č\s*\.\s*([^-–]*?)\s*[-–]\s*(.*)",
@@ -102,8 +105,9 @@ def parse_bb_egov_table(
                     attendance_url = attendance_url or href
                 elif idx == 5 and not minutes_url:
                     minutes_url = href
-                elif idx == 6 and not resolutions_url:
-                    resolutions_url = href
+                elif idx == 6:
+                    if not resolutions_url and _RESOLUTIONS_RE.search(ttl):
+                        resolutions_url = href
                 elif not voting_url and "hlasovani" in ttl and re.search(r"\.(?:pdf|zip)", ttl):
                     voting_url = href
 
@@ -391,7 +395,7 @@ def add_excused_councilors(
 class BanskaBystricaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Banskej Bystrici (CG eGOV + voting PDFs)."""
 
-    parser_version = 7
+    parser_version = 8
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=90.0, **kwargs)

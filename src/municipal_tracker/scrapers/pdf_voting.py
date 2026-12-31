@@ -43,6 +43,11 @@ _TALLY_RE = re.compile(
     re.I,
 )
 
+# Printed at the end of a title, often wrapped. "položka" is a single item of a budget.
+_RESULT_RE = re.compile(
+    r"\b(?:návrh|položka)\s+(ne)?bola?\s+(?:schválen|prijat)[ýá](?!\w)", re.IGNORECASE
+)
+
 _SECTIONS: dict[str, tuple[VoteStatus, str]] = {
     "za": ("ZA", "Za"),
     "proti": ("PROTI", "Proti"),
@@ -164,6 +169,25 @@ def _ends_title(text: str) -> bool:
     return bool(_BODY_INTRO_RE.match(text))
 
 
+# Some reports leave a space out and only move the next word, by 0.13 to 0.15 of the font size.
+# Letters of one word are never this far apart.
+_WORD_GAP = 0.1
+
+
+def _span_text(span: dict) -> str:
+    """Return the text of a span with the spaces that are only seen as gaps between letters."""
+    text = ""
+    end = None
+    for char in span["chars"]:
+        letter, box = char["c"], char["bbox"]
+        if end is not None and not letter.isspace() and not text[-1].isspace():
+            if box[0] - end > _WORD_GAP * span["size"]:
+                text += " "
+        text += letter
+        end = box[2]
+    return text
+
+
 def _read_lines(doc: pymupdf.Document, *, visual_order: bool = False) -> list[_Line]:
     """Return non-empty text lines without page headers and footers.
 
@@ -176,8 +200,10 @@ def _read_lines(doc: pymupdf.Document, *, visual_order: bool = False) -> list[_L
 
     found: list[tuple[int, str, list[dict], bool]] = []
     for page_idx, page in enumerate(doc, start=1):
-        for block in page.get_text("dict")["blocks"]:
+        for block in page.get_text("rawdict")["blocks"]:
             for line in block.get("lines", []):
+                for sp in line["spans"]:
+                    sp["text"] = _span_text(sp)
                 text = " ".join("".join(sp["text"] for sp in line["spans"]).split())
                 if text:
                     spans = [s for s in line["spans"] if s["text"].strip()]
@@ -302,6 +328,8 @@ def _extract_names(lines: list[_Line]) -> list[str]:
     for line in lines:
         if line.text.isupper() and _name_words(line.text) >= 2:
             continue  # agenda heading such as "VECNÉ BREMENÁ" below the list
+        if line.text in {"-", "–"}:
+            continue  # left over below the list from the next title
         above = _cell_above(cells, line)
         if above and (rest := _take_degrees(above, line.spans[0])) is not line.spans[0]:
             above.page, above.y = line.page, line.y
@@ -352,7 +380,7 @@ def _parse_vote_block(
     head = block[0]
     vote_number = int(_VOTE_NUM_RE.match(head.text)[1])
     bod = ""
-    result: str | None = None
+    head_lines: list[str] = []
     note = ""
     remote: list[str] | None = None
     heading_rest = _VOTE_NUM_RE.match(head.text)[2].strip(" -–")
@@ -389,11 +417,11 @@ def _parse_vote_block(
         elif in_title:
             title_parts.append(line.text)
         if current is None:
-            low = line.text.casefold()
-            if "návrh bol schválený" in low:
-                result = "PRIJATE"
-            elif "návrh nebol schválený" in low:
-                result = "NEPRIJATE"
+            head_lines.append(line.text)
+
+    result: str | None = None
+    for m_result in _RESULT_RE.finditer(" ".join(head_lines)):
+        result = "NEPRIJATE" if m_result[1] else "PRIJATE"
 
     warnings: list[str] = []
     records: list[CouncilorVote] = []

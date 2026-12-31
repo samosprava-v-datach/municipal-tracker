@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from municipal_tracker.processing import UNKNOWN_GROUP, name_token_key, process_jurisdiction
 from municipal_tracker.site_data import build_site_data
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="the site's code needs Node")
 
 
 def test_name_token_key_matches_reversed_and_titled_names() -> None:
@@ -504,6 +510,49 @@ def test_range_of_the_last_180_days_starts_at_the_first_counted_session(tmp_path
     window = json.loads((term / "overview_180d_abs0n.json").read_text(encoding="utf-8"))["window"]
     # 180 days before 1 September is 5 March
     assert (window["from_date"], window["to_date"]) == ("2025-04-01", "2025-09-01")
+
+
+def run_site_js(tmp_path: Path, expression: str) -> object:
+    """Evaluate an expression with the functions of site/assets/common.js as `site`."""
+    module = tmp_path / "common.mjs"
+    shutil.copy(Path(__file__).parents[1] / "site" / "assets" / "common.js", module)
+    code = f"import * as site from {json.dumps(module.as_uri())};"
+    code += f"console.log(JSON.stringify({expression}));"
+    done = subprocess.run(
+        ["node", "--input-type=module", "-e", code], check=True, capture_output=True, text=True
+    )
+    return json.loads(done.stdout)
+
+
+@needs_node
+def test_page_of_a_councilor_who_left_early_counts_the_same_180_days_as_the_list(
+    tmp_path: Path,
+) -> None:
+    # Peter votes from January to June, the data of the term end on 1 September
+    both = {"Jana Nová": "ZA", "Peter Starý": "ZA"}
+    term = build_term(tmp_path, [both] * 6 + [{"Jana Nová": "ZA"}] * 3)
+    overview, bundle, profile = (
+        json.loads((term / name).read_text(encoding="utf-8"))
+        for name in ("overview_180d_abs0n.json", "votes.json", "councilors/peter-stary.json")
+    )
+    votes = f"site.joinCouncilorVotes({json.dumps(bundle['votes'])}, "
+    votes += f"{json.dumps(profile['vote_statuses'])})"
+    window = json.dumps(overview["window"])
+    page = run_site_js(tmp_path, f"site.votesInWindow({votes}, {window}).map(v => v.session_date)")
+    assert page == ["2025-06-01", "2025-05-01", "2025-04-01"]
+    listed = {c["councilor_key"]: c["total_votes"] for c in overview["councilors"]}
+    assert listed["peter-stary"] == len(page)
+
+
+@needs_node
+def test_button_for_more_rows_agrees_with_the_number(tmp_path: Path) -> None:
+    assert run_site_js(tmp_path, "[1, 2, 4, 5, 22].map(site.showMoreLabel)") == [
+        "Zobraziť ďalšie (zostáva 1)",
+        "Zobraziť ďalšie (zostávajú 2)",
+        "Zobraziť ďalšie (zostávajú 4)",
+        "Zobraziť ďalšie (zostáva 5)",
+        "Zobraziť ďalšie (zostáva 22)",
+    ]
 
 
 def test_comparison_uses_the_newest_term_with_at_least_five_sessions(tmp_path: Path) -> None:

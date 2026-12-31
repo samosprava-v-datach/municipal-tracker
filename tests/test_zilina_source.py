@@ -90,7 +90,7 @@ def _pdf(lines: str) -> bytes:
         return doc.tobytes()
 
 
-def _absent(tmp_path: Path, title: str) -> set[str]:
+def _absent(tmp_path: Path, title: str, session_id: str = "1") -> set[str]:
     files = {"/Hlasovanie.pdf": _pdf(VOTING), "/28.-MMZ-Dochadzka-1.pdf": _pdf(ATTENDANCE)}
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -98,7 +98,7 @@ def _absent(tmp_path: Path, title: str) -> set[str]:
             return httpx.Response(200, content=files[request.url.path])
         return httpx.Response(200, text="".join(f'<a href="{f}">{f[1:-4]}</a>' for f in files))
 
-    stub = SessionStub("1", title, "2026-09-28", "https://zilina.sk/zasadnutia/28/")
+    stub = SessionStub(session_id, title, "2026-09-28", "https://zilina.sk/zasadnutia/28/")
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         session = ZilinaScraper(get_jurisdiction("zilina"), tmp_path).fetch_session(client, stub)
     [vote] = session.votes
@@ -121,3 +121,8 @@ def test_councilors_missing_a_whole_session_are_absent(tmp_path: Path) -> None:
 def test_nobody_is_added_as_absent_to_the_constituent_session(tmp_path: Path) -> None:
     title = "Ustanovujúce zasadnutie Mestského zastupiteľstva v Žiline"
     assert _absent(tmp_path, title) == set()
+
+
+def test_who_left_the_constituent_session_after_the_oath_is_absent(tmp_path: Path) -> None:
+    title = "Ustanovujúce zasadnutie Mestského zastupiteľstva v Žiline, konané dňa 22.11.2022"
+    assert _absent(tmp_path, title, "38736") == {"durmis-peter", "sona-turcanyiova"}

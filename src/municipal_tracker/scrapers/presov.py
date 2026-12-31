@@ -28,6 +28,26 @@ ORG_HASH = "mesto-presov"
 
 _SESSION_NUM_RE = re.compile(r"^\s*(\d+)\.")
 
+# File names below are matched without diacritics, in lower case and without the extension
+_FILE_DATE_RE = re.compile(r"(\d{1,2})\. ?(\d{1,2})\. ?\d{4}")
+_FILE_NUM_RE = re.compile(r"(\d+)\.[ _]*(?:\(?mimoriadn\w+ )?(?:zasadnuti|[mpu]?msz)")
+# "Zápisnica z 30. MsZ", "22.MsZ_zápisnica", and the minutes that do not say so in the name:
+# "29.MsZ_Z_16.9.2021", "19.MsZ_15.12.2020", "Ustanovujúce MsZ"
+_MINUTES_RE = re.compile(
+    r"zapisnica\b.*"
+    r"|(?:\d+\.[ _]*)?[mpu]?msz_zapisnica.*"
+    r"|(?:\d+\.[ _]*)?[mpu]?msz(?: pokracovanie)?(?:_z)?_"
+    + _FILE_DATE_RE.pattern
+    + r"(?:_pokracovanie)?(?:\(\d+\))?"
+    r"|ustanovujuce msz"
+)
+# "Uznesenia MsZ_27.4.2016", "Uznesenie zo 7. zasadnutia MsZ", "MsZ-28-uznesenia"; neither reports
+# on a resolution nor single resolutions ("Uznesenie_269-2020")
+_RESOLUTIONS_RE = re.compile(r"uznesenia\b.*|uznesenie zo? .*|(?:\d+\.[ _]*)?[mpu]?msz.*uznesenia")
+# "18. MsZ_uznesenia.pdf" of 26. 2. 2025 has only resolutions 702 and 704,
+# "18.MsZ_uznesenia.pdf" (49d1cbe0-...) next to it has all of them, 698 to 750
+_PARTIAL_FILES = ("6c92fc7a-",)
+
 
 _MARK_VOTE_RE = re.compile(r"^Číslo\s+hlasovania\s*:\s*(\d+)\s*(.*)", re.I)
 # Distance of the ballot columns from the "Prez." column, in points
@@ -45,6 +65,44 @@ _ATTENDANCE_RE = re.compile(r"\d{1,2}\.\s*([^\W\d][^\d]*?)\s+(X|OP|[-–—―_]
 
 def _compact(name: str) -> str:
     return re.sub(r"[^a-z]", "", strip_diacritics(TITLES_RE.sub(" ", name)).casefold())
+
+
+def find_session_file(
+    files: Iterable[tuple[str, str]],
+    kind: re.Pattern[str],
+    title: str,
+    session_date: str | None,
+) -> str | None:
+    """Return the first of the (name, URL) attachments of a kind that belongs to the session.
+
+    The portal attaches also files of the city board (MsR) and of other days on which the session
+    continued, so the number and the day in the name must not contradict the session. The year is
+    not compared, the portal has it wrong in several names ("3.MsZ_Z_29.12.2023" of 2022).
+    """
+    continued = "pokrac" in strip_diacritics(title).casefold()
+    session_number = _SESSION_NUM_RE.match(title)
+    for name, url in files:
+        stem = strip_diacritics(name).casefold().rpartition(".")[0].strip()
+        if (
+            not kind.fullmatch(stem)
+            or not re.search(r"msz|mestskeho zastupitelstva", stem)
+            or re.search(r"msr|mestskej rady|vzn", stem)
+            or ("pokrac" in stem) != continued
+            or url.rpartition("/")[2].startswith(_PARTIAL_FILES)
+        ):
+            continue
+        day = _FILE_DATE_RE.search(stem)
+        if (
+            day
+            and session_date
+            and (int(day[2]), int(day[1])) != (int(session_date[5:7]), int(session_date[8:10]))
+        ):
+            continue
+        number = _FILE_NUM_RE.search(_FILE_DATE_RE.sub("", stem))
+        if number and session_number and int(number[1]) != int(session_number[1]):
+            continue
+        return url
+    return None
 
 
 def parse_mark_table_pdf(
@@ -160,7 +218,7 @@ def parse_absent_councilors(documents: Iterable[bytes]) -> list[CouncilorVote]:
 class PresovScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Prešove (digitalnemesto.sk DmApi)."""
 
-    parser_version = 5
+    parser_version = 6
 
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -242,7 +300,7 @@ class PresovScraper(BaseScraper):
         session_route = meta.get("session_route") or stub.session_id
 
         detail = self._get_json(client, f"GetDZZaKoDet/{stub.session_id}")
-        vote_specs, minutes_url, resolutions_url = parse_session_detail_tree(detail)
+        vote_specs, _, _ = parse_session_detail_tree(detail)
 
         def _fix_dm_url(u: str | None) -> str | None:
             if not u:
@@ -255,6 +313,7 @@ class PresovScraper(BaseScraper):
                 return f"{DM_HOST}{u}"
             return u
 
+        files: list[tuple[str, str]] = []
         # Voting PDFs in Prílohy rokovania; a session continued on another day has several
         voting_pdf_urls: list[str] = []
         attendance_urls: list[str] = []
@@ -266,11 +325,12 @@ class PresovScraper(BaseScraper):
                 for att in top.get("children") or []:
                     if not isinstance(att, dict) or not att.get("href"):
                         continue
-                    aname = str(att.get("name") or "").casefold()
+                    files.append((str(att.get("name") or ""), _fix_dm_url(str(att["href"]))))
+                    aname = files[-1][0].casefold()
                     if "hlasovan" in aname and aname.endswith(".pdf"):
-                        voting_pdf_urls.append(_fix_dm_url(str(att["href"])))
+                        voting_pdf_urls.append(files[-1][1])
                     elif aname.startswith("účasť") and aname.endswith(".pdf"):
-                        attendance_urls.append(_fix_dm_url(str(att["href"])))
+                        attendance_urls.append(files[-1][1])
 
         votes: list[RawVote] = []
         warnings: list[str] = []
@@ -365,8 +425,10 @@ class PresovScraper(BaseScraper):
             session_date=stub.session_date,
             title=stub.title,
             source_url=stub.source_url,
-            minutes_url=_fix_dm_url(minutes_url),
-            resolutions_url=_fix_dm_url(resolutions_url),
+            minutes_url=find_session_file(files, _MINUTES_RE, stub.title, stub.session_date),
+            resolutions_url=find_session_file(
+                files, _RESOLUTIONS_RE, stub.title, stub.session_date
+            ),
             video_url=None,
             fetched_at_utc=datetime.now(UTC).isoformat(),
             votes=votes,

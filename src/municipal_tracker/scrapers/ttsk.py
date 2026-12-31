@@ -522,7 +522,7 @@ def parse_councilors_payload(
 class TtskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Trnavského samosprávneho kraja (osam.trnava-vuc.sk)."""
 
-    parser_version = 4
+    parser_version = 5
 
     def __init__(self, *args, max_vote_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)

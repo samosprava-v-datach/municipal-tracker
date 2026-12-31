@@ -164,6 +164,9 @@ def test_parse_votes_page_and_councilor_profile() -> None:
             "Bod 1: Sľub",
         ),
         ("Hlasovanie číslo 9 Poznámka: zaradenie za Bod: 1", "zaradenie za Bod: 1", None),
+        # Notes that somebody did not finish, votes of 2024-04-25 and 2019-06-27
+        ("Hlasovanie číslo 12 Bod: 1 Poznámka: n", "Hlasovanie", "Bod 1: Sľub"),
+        ("Hlasovanie číslo 43 Bod: 1 Uznesenie: Návrh Poznámka: zm", "Návrh", "Bod 1: Sľub"),
     ],
 )
 def test_vote_title_leaves_out_number_and_agenda_item(heading, title, agenda) -> None:
@@ -200,6 +203,37 @@ def test_vote_on_one_of_several_proposals_links_its_own_material(note, material)
         html, session_id="s", page_url="u", bod_map={"12": ("Bod 12: Predaj", materials)}
     )
     assert votes[0].material_url == material
+
+
+@pytest.mark.parametrize(
+    ("bod", "slug", "agenda", "material"),
+    [
+        ("", "bod-0", "Bod 0: Zloženie sľubu poslanca", "39719.pdf"),
+        ("", "bod-0a", "Bod 0a: Návrh programu", None),
+        # The item that the heading names decides
+        ("Bod: 0a", "bod-0", "Bod 0a: Návrh programu", None),
+    ],
+)
+def test_item_without_a_number_is_found_by_the_link_of_its_resolution(
+    bod, slug, agenda, material
+) -> None:
+    # Session of 2018-12-19, vote 12
+    html = f"""
+    <div class="panel panel-window hlasovania">
+      <div class="panel-heading">Hlasovanie číslo 12 {bod} Uznesenie:
+        <a href="/zasadnutie-19122018/{slug}/?bod-typ-212843=uznesenia#uznesenie-212844">Uznesenie
+        2/2018</a></div>
+      <div class="hlasovanie-za"><ul class="poslanci"><li>Ján Hrčka</li></ul></div></div>"""
+    bod_map = {
+        "0": ("Bod 0: Zloženie sľubu poslanca", [("Sľub", "39719.pdf")]),
+        "0a": ("Bod 0a: Návrh programu", []),
+    }
+    [vote], _ = parse_votes_page(html, session_id="s", page_url="u", bod_map=bod_map)
+    assert (vote.title, vote.agenda_item, vote.material_url) == (
+        "Uznesenie 2/2018",
+        agenda,
+        material,
+    )
 
 
 def _listing(*dates: str) -> str:
