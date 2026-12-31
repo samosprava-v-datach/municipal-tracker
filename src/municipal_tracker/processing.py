@@ -130,6 +130,8 @@ LAST_VOTE_BEFORE_OATH: dict[str, dict[str, tuple[str, int]]] = {
 # decides anything in them. "Prezentácia projektu ..." is a real vote.
 NOT_A_VOTE_RE = re.compile(
     r"\bskus(?:ka|obne) hlasova|^prezen(?:cia|tacia)(?: poslancov)?(?: [/–-] .*)?$"
+    # Bratislava, several times until enough councilors are in the room: "2. prezenčné hlasovanie"
+    r"|^(?:\d\. )?(?:prezenc|kontroln)\w+ hlasovan|^kontrola uznasaniaschopnosti"
 )
 # Bullets of symbol fonts have codes that no other font can show
 SYMBOL_FONT_RE = re.compile("[\uf000-\uf8ff]")

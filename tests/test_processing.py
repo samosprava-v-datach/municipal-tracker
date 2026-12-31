@@ -223,6 +223,10 @@ def test_trials_of_the_voting_device_and_attendance_checks_do_not_count(tmp_path
             "prezencia",
             "prezentácia / zmätočné hlasovanie",
             "prezentácia poslancov – Nie sú uznášania schopní.",
+            "prezenčné hlasovanie po obedovej prestávke",
+            "2. prezenčné hlasovanie",
+            "kontrolne hlasovanie",
+            "kontrola uznášaniaschopnosti",
             "Skúšky v škole",
             "Prezentácia projektu výstavby novej nemocnice",
         )
