@@ -332,6 +332,58 @@ def test_rebuild_removes_profiles_of_people_no_longer_in_the_data(tmp_path: Path
     assert (site / "bsk" / "terms" / "2022-2026" / "votes.json").exists()
 
 
+def build_term(tmp_path: Path, votes: list[dict[str, str]]) -> Path:
+    """Build a term with one vote on the first day of each month and return its folder."""
+    for number, voters in enumerate(votes, start=1):
+        write_session(tmp_path / "raw" / "bsk", number, "2022-2026", voters)
+    process_jurisdiction("bsk", tmp_path / "raw", tmp_path / "processed")
+    build_site_data(tmp_path / "processed", tmp_path / "site")
+    return tmp_path / "site" / "bsk" / "terms" / "2022-2026"
+
+
+def read_alignment(term: Path, key: str) -> dict:
+    path = term / "councilors" / f"{key}.json"
+    return json.loads(path.read_text(encoding="utf-8"))["alignment"]
+
+
+def test_divided_votes_are_counted_the_same_way_for_the_list_and_the_profiles(
+    tmp_path: Path,
+) -> None:
+    term = build_term(
+        tmp_path,
+        [
+            {"Jana Nová": "PROTI", "Peter Starý": "ZDRZAL_SA"},  # nobody was for
+            {"Jana Nová": "PROTI", "Peter Starý": "PROTI"},
+            {"Jana Nová": "ZA", "Peter Starý": "ZA"},
+            {"Jana Nová": "ZA", "Peter Starý": "PROTI"},
+        ],
+    )
+    bundle = json.loads((term / "votes.json").read_text(encoding="utf-8"))
+    assert {v["vote_id"] for v in bundle["votes"] if v["contested"]} == {"v1", "v4"}
+    assert bundle["contested_votes_count"] == 2
+    assert read_alignment(term, "jana-nova")["contested_votes_total"] == 2
+
+
+def test_who_always_voted_the_same_is_not_among_those_who_vote_differently(tmp_path: Path) -> None:
+    voters = {"Jana Nová": "ZA", "Eva Mladá": "ZA", "Peter Starý": "PROTI"}
+    align = read_alignment(build_term(tmp_path, [voters]), "jana-nova")
+    assert [p["councilor_name"] for p in align["allies"]] == ["Eva Mladá"]
+    assert [p["councilor_name"] for p in align["opponents"]] == ["Peter Starý"]
+
+
+def test_profile_of_a_councilor_who_never_voted_knows_about_divided_votes(tmp_path: Path) -> None:
+    voters = {"Jana Nová": "ZA", "Peter Starý": "PROTI", "Eva Mladá": "NEPRITOMNY"}
+    align = read_alignment(build_term(tmp_path, [voters]), "eva-mlada")
+    assert (align["contested_votes_total"], align["compared_councilors"]) == (1, 0)
+
+
+def test_range_of_the_last_180_days_starts_at_the_first_counted_session(tmp_path: Path) -> None:
+    term = build_term(tmp_path, [{"Jana Nová": "ZA"}] * 9)
+    window = json.loads((term / "overview_180d_abs0n.json").read_text(encoding="utf-8"))["window"]
+    # 180 days before 1 September is 5 March
+    assert (window["from_date"], window["to_date"]) == ("2025-04-01", "2025-09-01")
+
+
 def test_comparison_uses_the_newest_term_with_at_least_five_sessions(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "bsk"
 

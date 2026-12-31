@@ -468,7 +468,7 @@ function filteredVotes() {
   const newest = (a, b) =>
     b.session_date.localeCompare(a.session_date) || (b.vote_number || 0) - (a.vote_number || 0);
   if (state.votesSort === "divided") {
-    const divided = votes.filter((v) => v.controversy_score > 0);
+    const divided = votes.filter((v) => v.contested);
     if (!state.topic && divided.length) votes = divided;
     return votes.sort(
       (a, b) =>
