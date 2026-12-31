@@ -76,7 +76,7 @@ JURISDICTIONS: dict[str, Jurisdiction] = {
         level="city",
         okres="Nitra",
         kraj="Nitriansky kraj",
-        official_portal_url="https://nitra.sk/mestske-zastupitelstvo-2026-2030/",
+        official_portal_url="https://nitra.sk/mestske-zastupitelstvo/",
         group_label="Poslanecký klub",
         status="active",
     ),
