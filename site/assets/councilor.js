@@ -21,10 +21,13 @@ import {
   outOf,
   placeName,
   plural,
+  pluralForm,
   setParam,
   showError,
+  showMoreLabel,
   voteDocLinks,
   voteHeading,
+  votesInWindow,
   wholePct,
   wireReportLink,
   wireTabs,
@@ -47,7 +50,7 @@ const state = {
   manifest: null,
   detail: null,
   votes: [],
-  typicalRate: null,
+  overview: null,
 };
 
 let loadSeq = 0;
@@ -55,14 +58,7 @@ let selectTab;
 
 const sessionKey = (v) => v.session_id || `${v.session_date}-${v.session_title}`;
 
-function windowVotes() {
-  if (state.windowKey === "full") return state.votes;
-  const dates = state.votes.map((v) => v.session_date).filter(Boolean).sort();
-  if (!dates.length) return state.votes;
-  const last = new Date(`${dates.at(-1)}T00:00:00Z`);
-  const cutoff = new Date(last.getTime() - 180 * 86400 * 1000).toISOString().slice(0, 10);
-  return state.votes.filter((v) => !v.session_date || v.session_date >= cutoff);
-}
+const windowVotes = () => votesInWindow(state.votes, state.overview.window);
 
 function computeStats(votes) {
   const counts = Object.fromEntries(STATUSES.map((s) => [s, 0]));
@@ -94,11 +90,12 @@ function renderOverview(votes) {
   const st = computeStats(votes);
   $("overview").hidden = !st.total;
   if (!st.total) {
-    $("rangeNote").textContent = "V tomto období nie sú žiadne hlasovania.";
+    $("rangeNote").textContent =
+      "Z posledných 180 dní obdobia nemáme žiadne hlasovanie tohto poslanca.";
     return;
   }
   $("headline").textContent = `Účasť na ${wholePct(st.rate)} zo 100 hlasovaní`;
-  const typical = state.typicalRate;
+  const typical = median(state.overview.councilors.map((c) => c.participation_rate));
   $("bigBar").innerHTML = `<span class="bar-track"><span class="bar-fill" style="width:${(
     st.rate * 100
   ).toFixed(1)}%"></span></span>${
@@ -176,7 +173,12 @@ function renderAlignment() {
         "hlasovanie",
         "hlasovania",
         "hlasovaní",
-      )} z celého obdobia, pri ktorých sa poslanci nezhodli. Pri každom mene je, v koľkých percentách prípadov hlasovali rovnako.`
+      )} z celého obdobia, pri ${pluralForm(
+        align.contested_votes_total,
+        "ktorom",
+        "ktorých",
+        "ktorých",
+      )} sa poslanci nezhodli. Pri každom mene je, v koľkých percentách prípadov hlasovali rovnako.`
     : align?.contested_votes_total
       ? "Keď sa poslanci nezhodli, hlasoval tento poslanec príliš málo alebo vôbec. Preto ho s ostatnými neporovnávame."
       : "Z tohto obdobia nemáme hlasovania, pri ktorých by sa poslanci nezhodli.";
@@ -218,10 +220,12 @@ function filteredVotes() {
 
 function renderVotes() {
   const votes = filteredVotes();
-  $("votesCount").textContent = votes.length
-    ? plural(votes.length, "hlasovanie", "hlasovania", "hlasovaní")
-    : "Nič sme nenašli. Skúste zrušiť filtre.";
-  $("clearFilters").hidden = state.status === "all" && state.session === "all" && !state.search;
+  const filtered = state.status !== "all" || state.session !== "all" || state.search;
+  $("votesCount").textContent =
+    votes.length || !filtered
+      ? plural(votes.length, "hlasovanie", "hlasovania", "hlasovaní")
+      : "Nič sme nenašli. Skúste zrušiť filtre.";
+  $("clearFilters").hidden = !filtered;
   $("statusFilter").value = state.status;
   for (const btn of $("statusCounts").children) {
     btn.setAttribute("aria-pressed", String(btn.dataset.status === state.status));
@@ -243,7 +247,7 @@ function renderVotes() {
     .join("");
   const left = votes.length - state.shown;
   $("loadMore").hidden = left <= 0;
-  $("loadMore").textContent = `Zobraziť ďalšie (zostáva ${formatInt(left)})`;
+  $("loadMore").textContent = showMoreLabel(left);
 }
 
 function filterVotes(changes) {
@@ -251,12 +255,12 @@ function filterVotes(changes) {
   renderVotes();
 }
 
-async function loadTypicalRate() {
-  const { termId, windowKey, absenceMode } = state;
-  const overview = await fetchJson(
-    `${DATA_ROOT}/${state.city}/terms/${termId}/overview_${windowKey}_${absenceMode}.json`,
+/** The overview that the list of councilors shows with the same settings. */
+function fetchOverview() {
+  const { city, termId, windowKey, absenceMode } = state;
+  return fetchJson(
+    `${DATA_ROOT}/${city}/terms/${termId}/overview_${windowKey}_${absenceMode}.json`,
   );
-  return median(overview.councilors.map((c) => c.participation_rate));
 }
 
 function renderAll() {
@@ -272,15 +276,15 @@ async function loadTerm() {
   const root = `${DATA_ROOT}/${state.city}/terms/${state.termId}`;
   renderBackLink();
   try {
-    const [detail, bundle, typicalRate] = await Promise.all([
+    const [detail, bundle, overview] = await Promise.all([
       fetchJson(`${root}/councilors/${encodeURIComponent(state.councilorKey)}.json`),
       fetchJson(`${root}/votes.json`),
-      loadTypicalRate(),
+      fetchOverview(),
     ]);
     if (seq !== loadSeq) return;
     state.detail = detail;
     state.votes = joinCouncilorVotes(bundle.votes, detail.vote_statuses);
-    state.typicalRate = typicalRate;
+    state.overview = overview;
     state.session = "all";
     state.shown = PAGE_SIZE;
     $("pageError").hidden = true;
@@ -306,10 +310,16 @@ async function changeCounting() {
   setParam("absence", state.absenceMode === "abs0n" ? null : state.absenceMode);
   state.shown = PAGE_SIZE;
   const seq = ++loadSeq;
-  const typicalRate = await loadTypicalRate().catch(() => null);
-  if (seq !== loadSeq) return;
-  state.typicalRate = typicalRate;
-  renderAll();
+  try {
+    const overview = await fetchOverview();
+    if (seq !== loadSeq) return;
+    state.overview = overview;
+    $("pageError").hidden = true;
+    renderAll();
+  } catch {
+    if (seq !== loadSeq) return;
+    showError("Údaje sa nepodarilo načítať. Skontrolujte pripojenie a obnovte stránku.");
+  }
 }
 
 function wireEvents() {

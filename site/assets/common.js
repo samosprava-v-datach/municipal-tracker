@@ -30,10 +30,19 @@ export function formatPct(rate) {
   return `${wholePct(rate)}\u00a0%`;
 }
 
+/** Word in the form that a Slovak number needs: for 1, for 2–4 and for the others. */
+export function pluralForm(n, one, few, many) {
+  return n === 1 ? one : n >= 2 && n <= 4 ? few : many;
+}
+
 /** Slovak plural: 1 hlasovanie, 2–4 hlasovania, 5+ hlasovaní. */
 export function plural(n, one, few, many) {
-  const word = n === 1 ? one : n >= 2 && n <= 4 ? few : many;
-  return `${formatInt(n)}\u00a0${word}`;
+  return `${formatInt(n)}\u00a0${pluralForm(n, one, few, many)}`;
+}
+
+/** Label of a button that shows more rows of a list. */
+export function showMoreLabel(left) {
+  return `Zobraziť ďalšie (${pluralForm(left, "zostáva", "zostávajú", "zostáva")} ${formatInt(left)})`;
 }
 
 /** Number with the preposition "z", or "zo" when its spoken form starts with s, š (zo 100, zo 7). */
@@ -278,6 +287,14 @@ function triggerDownload(filename, blob) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Votes in the window of an overview file. _filter_window in site_data.py sets its first day for
+ * the whole council, so a councilor's page counts the same days as the list.
+ */
+export function votesInWindow(votes, { key, from_date: from }) {
+  return key === "full" || !from ? votes : votes.filter((v) => v.session_date >= from);
 }
 
 /** Votes of one councilor, newest first: vote details of the term joined with their ballots. */

@@ -20,8 +20,10 @@ import {
   normalizeText,
   placeName,
   plural,
+  pluralForm,
   setParam,
   showError,
+  showMoreLabel,
   voteDocLinks,
   voteHeading,
   wholePct,
@@ -536,12 +538,14 @@ function renderVotes() {
   const votes = filteredVotes();
   $("votesCount").textContent = votes.length
     ? `${plural(votes.length, "hlasovanie", "hlasovania", "hlasovaní")}${
-        state.votesSort === "divided" && !state.topic ? ", pri ktorých sa poslanci nezhodli" : ""
+        state.votesSort === "divided" && !state.topic
+          ? `, pri ${pluralForm(votes.length, "ktorom", "ktorých", "ktorých")} sa poslanci nezhodli`
+          : ""
       }`
     : "Nič sme nenašli. Skúste iné slovo alebo len jeho začiatok, napríklad „parkov“.";
   $("votesList").innerHTML = votes.slice(0, state.votesShown).map(voteCard).join("");
   $("votesMore").hidden = votes.length <= state.votesShown;
-  $("votesMore").textContent = `Zobraziť ďalšie (zostáva ${formatInt(votes.length - state.votesShown)})`;
+  $("votesMore").textContent = showMoreLabel(votes.length - state.votesShown);
 }
 
 /* ---------- Sessions ---------- */
@@ -588,7 +592,7 @@ function renderSessions() {
     .join("");
   const left = state.sessions.length - state.sessionsShown;
   $("sessionsMore").hidden = left <= 0;
-  $("sessionsMore").textContent = `Zobraziť ďalšie (zostáva ${formatInt(left)})`;
+  $("sessionsMore").textContent = showMoreLabel(left);
 }
 
 /* ---------- Downloads ---------- */
