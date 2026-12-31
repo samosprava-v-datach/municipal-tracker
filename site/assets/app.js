@@ -395,7 +395,10 @@ function renderCouncilors() {
 
 function renderGroups() {
   const groups = state.overview.groups;
-  const useful = groups.length > 1;
+  // With the groups of a few people only, the average of a group would be that of one person
+  const councilors = state.overview.councilors;
+  const known = councilors.filter((c) => groupName(c.group)).length;
+  const useful = groups.length > 1 && known >= councilors.length / 2;
   const name = (g) => groupName(g.group) || "Neuvedené";
   $("groupField").hidden = !useful;
   $("groupSection").hidden = !useful;

@@ -129,6 +129,13 @@ def _listing(*dates: str) -> str:
     return f"<table>{rows}</table>"
 
 
+def test_a_district_is_not_shown_as_a_club() -> None:
+    html = "<h1>Ján Hrčka</h1><p>Poslanecký klub: Bez klubu</p><p>Volebný obvod: Petržalka</p>"
+    meta = parse_councilor_profile(html, "https://zastupitelstvo.bratislava.sk/jan-hrcka/")
+    assert meta is not None
+    assert meta.group is None
+
+
 def test_discover_sessions_reads_every_page_of_a_term(tmp_path) -> None:
     pages = {
         ("297313", "0"): _listing("17092026", "27062024"),

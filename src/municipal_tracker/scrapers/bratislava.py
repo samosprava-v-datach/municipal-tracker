@@ -241,7 +241,7 @@ def parse_councilor_profile(
     *,
     fallback_name: str | None = None,
 ) -> CouncilorMeta | None:
-    """Extract councilor name and Poslanecký klub (or Volebný obvod fallback) from profile page."""
+    """Extract the name and the club of a councilor, None for those without a club."""
     soup = BeautifulSoup(html_text, "lxml")
     name = (fallback_name or "").strip()
     if not name:
@@ -265,15 +265,6 @@ def parse_councilor_profile(
         club = _CLUB_ROLE_SUFFIX_RE.sub("", m_club.group(1)).strip(" -–,;")
         if club and club.casefold() != "bez klubu":
             group = club
-
-    if not group:
-        m_obvod = re.search(
-            r"Volebný obvod:\s*(.+?)"
-            r"(?:\s+Počet hlasov:|\s+Telefón:|\s+E-mail:|\s+Poslanecký klub:|$)",
-            full_text,
-        )
-        if m_obvod:
-            group = f"Obvod: {m_obvod.group(1).strip()}"
 
     cid = _session_slug_id(profile_url)
     return CouncilorMeta(

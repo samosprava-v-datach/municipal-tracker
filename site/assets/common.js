@@ -87,10 +87,18 @@ export function barRow({ name, note = "", rate }) {
     ${note ? `<span class="bar-note">${escapeHtml(note)}</span>` : ""}`;
 }
 
+const MAX_HEADING = 300;
+
+/** Some records put a whole resolution with its tables in the title. The record itself is linked. */
+function shorten(text) {
+  if (text.length <= MAX_HEADING) return text;
+  return `${text.slice(0, MAX_HEADING).replace(/\s+\S*$/, "")}…`;
+}
+
 /** Heading and context of a vote; sources often name the item only "Bod 5" or just number it. */
 export function voteHeading(vote) {
-  const agenda = vote.agenda_item || "";
-  const title = (vote.vote_title || "").replace(/\s*[-–—]\s*$/, "");
+  const agenda = shorten(vote.agenda_item || "");
+  const title = shorten((vote.vote_title || "").replace(/\s*[-–—]\s*$/, ""));
   const generic = !title || normalizeText(title) === "hlasovanie";
   if (/^\d+$/.test(title) && !agenda) {
     return { heading: `Hlasovanie č. ${title} (v zázname bez názvu)`, context: "" };
