@@ -391,7 +391,7 @@ def add_excused_councilors(
 class BanskaBystricaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Banskej Bystrici (CG eGOV + voting PDFs)."""
 
-    parser_version = 6
+    parser_version = 7
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, timeout=90.0, **kwargs)

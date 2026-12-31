@@ -253,6 +253,7 @@ def test_absences_come_from_the_attendance_list_when_minutes_are_missing(
         session = scraper.fetch_session(client, stub)
     assert {r.councilor_name: r.status for r in session.votes[0].records} == statuses
     assert session.warnings == warnings
+    assert session.minutes_url is None  # the minutes of session 8 are not linked either
 
 
 def test_excused_councilor_is_absent_only_after_taking_the_seat(tmp_path) -> None:

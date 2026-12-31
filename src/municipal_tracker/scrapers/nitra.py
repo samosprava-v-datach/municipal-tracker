@@ -202,7 +202,7 @@ def find_absent(marks: list[tuple[str, str]], members: Collection[str]) -> list[
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
 
-    parser_version = 8
+    parser_version = 9
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -289,6 +289,8 @@ class NitraScraper(BaseScraper):
                 excused = find_excused(minutes, m_num[1], members)
                 if excused is None:
                     warnings.append(f"{minutes_pdf} are not minutes of session {m_num[1]}")
+                    if _MINUTES_NUM_RE.search(minutes):  # they state another session
+                        minutes_pdf = None
                 else:
                     absent = [CouncilorVote(n, "NEPRITOMNY", "Ospravedlnený") for n in excused]
             if absent is None:

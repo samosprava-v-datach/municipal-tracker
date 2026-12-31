@@ -120,7 +120,7 @@ def drop_contradicted_non_votes(votes: list[RawVote]) -> tuple[list[RawVote], li
 class ZilinaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Žiline (WP REST API + voting PDFs)."""
 
-    parser_version = 5
+    parser_version = 6
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []

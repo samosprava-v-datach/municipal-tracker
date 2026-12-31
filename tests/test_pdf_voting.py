@@ -133,12 +133,58 @@ def test_all_bold_document_splits_cells_and_joins_degrees() -> None:
     ]
     votes, warnings = parse([(x, y, text, True) for x, y, text, _ in page])
     assert warnings == []
-    assert [n.replace(" PhD.", "PhD.") for n in ballots(votes[0])] == [
-        "MUDr. Zuzana Baková,PhD.",
+    assert list(ballots(votes[0])) == [
+        "MUDr. Zuzana Baková, PhD.",
         "PhDr. Rudolfa Novotná",
         "Ing. Milan Panáček",
         "Michal Bartek",
     ]
+
+
+@pytest.mark.parametrize("number", ["2027", "13/2022", "31.12.2026"])
+def test_a_number_on_its_own_line_belongs_to_the_title(number: str) -> None:
+    # Trenčín, 9 December 2026: "... na rok" and "2027" below it. Žilina, 13 December 2022: "č."
+    # and "13/2022". Nitra: a budget table with the number of a row in its own cell.
+    def page(*extra: tuple[float, float, str, bool]) -> list[tuple[float, float, str, bool]]:
+        runs = heading(1, 60, za=1)
+        body = [(x, y + 28, text, bold) for x, y, text, bold in runs[4:]]
+        names = [(70, 260, "Za:", True), *person(70, 280, "Mgr. Ján", "Novák")]
+        return [*runs[:4], *extra, *body, *names]
+
+    title = "Návrh na predaj pozemkov v predloženom znení"
+    votes, warnings = parse(page((70, 116, number, True)))
+    assert (votes[0].title, warnings) == (f"{title} {number}", [])
+    table = [(70, 116, "Dopĺňa sa", True), (70, 130, number, True), (110, 130, "Dane", True)]
+    votes, warnings = parse(page(*table))
+    assert (votes[0].title, warnings) == (f"{title} Dopĺňa sa {number} Dane", [])
+    # The same text at the edge of the page is its number or the date of printing.
+    for y in (20, 800):
+        votes, warnings = parse(page((300, y, number, True)))
+        assert (votes[0].title, warnings) == (title, [])
+
+
+def test_page_number_inside_a_title_that_continues_on_the_next_page() -> None:
+    first, second = heading(1, 700, za=1)[:3], heading(1, 60, za=1)[3:]
+    votes, warnings = parse(
+        [*first, (290, 795, "31", False)],
+        [*second, (70, 240, "Za:", True), *person(70, 260, "Mgr. Ján", "Novák")],
+    )
+    assert warnings == []
+    assert votes[0].title == "Návrh na predaj pozemkov v predloženom znení"
+
+
+def test_number_below_the_title_of_an_agenda_item_belongs_to_it() -> None:
+    # TTSK, 5 February 2014: "... na 1.polrok" and "2014" below it, above the vote
+    def vote(y: float, number: int) -> list[tuple[float, float, str, bool]]:
+        rows = [f"Číslo hlasovania: {number}", "Za: 1", "Hlasovali Za:"]
+        lines = [(110.0, y + 14 * i, text, True) for i, text in enumerate(rows)]
+        return [*lines, (110.0, y + 42, "Sova Roman, Ing.", False)]
+
+    item = [(89, 140, "9.", True), (110, 140, "Harmonogram na 1.polrok", True)]
+    votes, warnings = parse([*vote(60, 1), *item, (110, 154, "2014", True), *vote(180, 2)])
+    assert warnings == []
+    assert votes[1].title == "Harmonogram na 1.polrok 2014"
+    assert ballots(votes[0]) == {"Sova Roman, Ing.": "ZA"}
 
 
 def test_total_mismatch_is_reported_and_nobody_is_marked_absent() -> None:
@@ -451,6 +497,48 @@ def test_surname_wrapped_under_a_cell_that_is_higher_than_its_line() -> None:
         line(112, ("Horváthová", True, 300, 112)),
     ]
     assert _extract_names(lines) == ["Ing. Ján Novák", "Mgr. Eva Horváthová"]
+
+
+def test_degrees_stay_with_their_own_councilor() -> None:
+    def line(y: float, *spans: tuple[str, bool, float]) -> _Line:
+        parts = [_Span(text, bold, x, x + 6 * len(text), y) for text, bold, x in spans]
+        return _Line(1, y, "".join(sp.text for sp in parts), parts)
+
+    # Žilina, 16 November 2026: degrees follow the bold surname, in the same line or below it
+    lines = [
+        line(262, ("JUDr. Jozef ", False, 42), ("Augustín", True, 115), (", ", False, 165)),
+        line(276, ("PhD., LL. ", False, 70)),
+        line(290, ("M. ", False, 80)),
+        line(269, ("MUDr. Jana ", False, 260), ("Paučinová", True, 326), (", MBA", False, 380)),
+        line(306, ("Mgr. Denis ", False, 50), ("Cáder", True, 117)),
+        line(294, ("Ondrej ", False, 300), ("Šoška", True, 342)),
+        # Trenčín, 2 April 2025: the comma tells whose degree it is; "MBA" may also come first
+        line(
+            330, ("Ing. Miloš ", False, 50), ("Mičega", True, 116), (", MBA Mgr. Eva ", False, 152)
+        ),
+        line(330, ("Lorencová", True, 243), (" MBA Peter ", False, 300), ("Hošták", True, 366)),
+    ]
+    lines[-2:] = [line(330, *((s.text, s.bold, s.x0) for ln in lines[-2:] for s in ln.spans))]
+    assert _extract_names(lines) == [
+        "JUDr. Jozef Augustín, PhD., LL. M.",
+        "MUDr. Jana Paučinová, MBA",
+        "Mgr. Denis Cáder",
+        "Ondrej Šoška",
+        "Ing. Miloš Mičega, MBA",
+        "Mgr. Eva Lorencová",
+        "MBA Peter Hošták",
+    ]
+
+
+def test_leading_degree_after_a_complete_name_belongs_to_the_next_one() -> None:
+    # TSK, 18 December 2026: all names are bold and neighbouring cells share a line
+    text = "MVDr. Ladislav Smatana JUDr. Ing. Jozef Stopka, PhD. Mgr.  Branislav Gigac"
+    spans = [_Span(text, True, 74, 560, 100)]
+    assert _extract_names([_Line(1, 100, text, spans)]) == [
+        "MVDr. Ladislav Smatana",
+        "JUDr. Ing. Jozef Stopka, PhD.",
+        "Mgr. Branislav Gigac",
+    ]
 
 
 def test_trnava_grid_pdf() -> None:
