@@ -31,10 +31,15 @@ _BOD_SLUG_RE = re.compile(r"/bod-([^/]+)/?$", re.I)
 _BOD_IN_HEADING_RE = re.compile(r"\bBod:\s*([0-9]+[a-z]?|[a-z])\b", re.I)
 _VOTE_NUM_RE = re.compile(r"Hlasovanie\s+číslo\s+(\d+)", re.I)
 _HEADING_RESOLUTION_RE = re.compile(r"\bUznesenie:\s*(\S.*)", re.I)
+_NOT_A_MATERIAL_RE = re.compile(r"v[ýy]pis|uzn(?:esenie)?[-_ ]msr", re.I)
+_NUMBERED_MATERIAL_RE = re.compile(r"(\d+)[_. ]")
 _CLUB_ROLE_SUFFIX_RE = re.compile(
     r"\s*[-–]\s*(?:predseda|predsedníčka|podpredseda|podpredsedníčka|člen|členka)\b.*$",
     re.I,
 )
+
+# Title of an agenda item, and the name and address of each of its materials
+AgendaItem = tuple[str, list[tuple[str, str]]]
 
 _PANEL_CLASS_STATUS: list[tuple[str, VoteStatus, str]] = [
     ("hlasovanie-za", "ZA", "Za"),
@@ -109,31 +114,44 @@ def parse_listing_page(html_text: str) -> list[tuple[SessionStub, str | None]]:
     return stubs
 
 
-def _material_url(item: Tag) -> str | None:
-    """Return the PDF of an agenda item, which the portal lists first among its materials.
+def _materials(item: Tag) -> list[tuple[str, str]]:
+    """Return the name and address of the PDFs that the portal lists as materials of an item.
 
-    Appendices have a group of their own, only extracts from committee minutes ("výpis") may
-    come before the material.
+    Appendices have a group of their own, but extracts from committee minutes ("výpis") and
+    recommendations of the city board ("Uzn-msr") are listed among the materials.
     """
-    for group in item.select(".item-box"):
-        heading = group.select_one(".item-grp-title")
-        if not heading or heading.get_text(strip=True) != "Materiály":
-            continue
-        for a in group.select("a[href$='.pdf']"):
-            if not a.get_text(strip=True).casefold().startswith(("výpis", "vypis")):
-                return urljoin(BASE_URL, str(a["href"]))
-    return None
+    return [
+        (name, urljoin(BASE_URL, str(a["href"])))
+        for group in item.select(".item-box")
+        if (heading := group.select_one(".item-grp-title"))
+        and heading.get_text(strip=True) == "Materiály"
+        for a in group.select("a[href$='.pdf']")
+        if not _NOT_A_MATERIAL_RE.match(name := a.get_text(strip=True))
+    ]
+
+
+def _material_url(materials: list[tuple[str, str]], bod_code: str, vote_title: str) -> str | None:
+    """Return the PDF that a vote is about, None when it is not clear which one.
+
+    The first PDF is the material, later ones are its new versions or parts. But some items
+    bundle separate proposals: their PDFs are numbered "1_", "2_"..., their votes "12.1.", "12.2.".
+    """
+    numbered = {m[1]: url for name, url in materials if (m := _NUMBERED_MATERIAL_RE.match(name))}
+    if "1" in numbered and "2" in numbered:
+        part = re.match(rf"{re.escape(bod_code)}\.(\d+)\b", vote_title, re.I)
+        return numbered.get(part[1]) if part else None
+    return materials[0][1] if materials else None
 
 
 def parse_session_overview(
     html_text: str,
-) -> tuple[str | None, str | None, dict[str, tuple[str, str | None]]]:
-    """Extract Hlasovania URL, Zápisnica PDF URL, and bod_code -> (agenda_title, material_url)."""
+) -> tuple[str | None, str | None, dict[str, AgendaItem]]:
+    """Extract Hlasovania URL, Zápisnica PDF URL, and bod_code -> (agenda_title, materials)."""
     soup = BeautifulSoup(html_text, "lxml")
 
     hlasovania_url: str | None = None
     minutes_url: str | None = None
-    bod_map: dict[str, tuple[str, str | None]] = {}
+    bod_map: dict[str, AgendaItem] = {}
 
     for a in soup.select("a[href]"):
         href = str(a.get("href", ""))
@@ -157,8 +175,7 @@ def parse_session_overview(
             continue
 
         item = a.find_parent("li")
-        mat_url = _material_url(item) if item else None
-        bod_map[code] = (f"Bod {m.group(1)}: {title}", mat_url)
+        bod_map[code] = (f"Bod {m.group(1)}: {title}", _materials(item) if item else [])
 
     return hlasovania_url, minutes_url, bod_map
 
@@ -168,7 +185,7 @@ def parse_votes_page(
     *,
     session_id: str,
     page_url: str,
-    bod_map: dict[str, tuple[str, str | None]],
+    bod_map: dict[str, AgendaItem],
     jurisdiction_slug: str = "bratislava",
 ) -> tuple[list[RawVote], int]:
     """Parse one page of Bratislava's Hlasovania tab. Returns (votes, last page).
@@ -194,12 +211,11 @@ def parse_votes_page(
         fields, _, note = heading_text.partition("Poznámka:")
 
         agenda_item: str | None = None
-        material_url: str | None = None
+        materials: list[tuple[str, str]] = []
         m_bod = _BOD_IN_HEADING_RE.search(fields)
-        if m_bod:
-            bod_code = m_bod.group(1).casefold()
-            if bod_code in bod_map:
-                agenda_item, material_url = bod_map[bod_code]
+        bod_code = m_bod.group(1).casefold() if m_bod else ""
+        if bod_code in bod_map:
+            agenda_item, materials = bod_map[bod_code]
 
         if note.strip():
             vote_title = note.strip()
@@ -238,7 +254,7 @@ def parse_votes_page(
                 result=None,
                 source_url=f"{page_url}{anchor}",
                 agenda_item=agenda_item,
-                material_url=material_url,
+                material_url=_material_url(materials, bod_code, vote_title),
                 records=records,
             )
         )
@@ -299,7 +315,7 @@ def parse_councilor_profile(
 class BratislavaScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo hl. m. SR Bratislavy (zastupitelstvo.bratislava.sk)."""
 
-    parser_version = 3
+    parser_version = 4
 
     def __init__(self, *args, max_workers: int = 6, **kwargs) -> None:
         super().__init__(*args, **kwargs)
