@@ -229,13 +229,13 @@ def parse_zsk_vote_xml(
 class ZskScraper(BaseScraper):
     """Scraper for Zastupiteľstvo Žilinského samosprávneho kraja (zilinskazupa.sk)."""
 
-    parser_version = 3
+    parser_version = 4
 
     def __init__(self, *args, max_vote_workers: int = 8, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.max_vote_workers = max_vote_workers
         self._session_meta: dict[str, dict[str, str]] = {}
-        self._discovered_clubs: dict[tuple[str, str], str] = {}
+        self._discovered_clubs: dict[tuple[str, str], str | None] = {}
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs: list[SessionStub] = []
@@ -316,6 +316,7 @@ class ZskScraper(BaseScraper):
 
         votes: list[RawVote] = []
         warnings: list[str] = []
+        session_clubs: dict[str, str | None] = {}
         for idx, (vurl, vtext) in enumerate(pages, start=1):
             vid = f"{self.jurisdiction.slug}-{stub.session_id}-{idx}"
             if vurl.casefold().endswith(".xml") or vtext.lstrip("\ufeff").startswith("<?xml"):
@@ -333,10 +334,15 @@ class ZskScraper(BaseScraper):
                     source_url=vurl,
                 )
             warnings.extend(vwarn)
-            for cname, club in clubs.items():
-                self._discovered_clubs.setdefault((cname, term_id), club)
             if raw_vote is not None:
                 votes.append(raw_vote)
+                for r in raw_vote.records:
+                    session_clubs[r.councilor_name] = clubs.get(r.councilor_name)
+        # Session 2/2022 was exported without any clubs, which does not mean that everybody left.
+        if any(session_clubs.values()):
+            for cname, club in session_clubs.items():
+                # Sessions are read from the newest, so the first club found is the current one
+                self._discovered_clubs.setdefault((cname, term_id), club)
         pdf_votes: list[RawVote] = []
         for url in dict.fromkeys(pdf_urls):
             resp = client.get(url)

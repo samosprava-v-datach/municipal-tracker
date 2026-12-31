@@ -121,3 +121,13 @@ def test_warns_when_names_do_not_match_the_printed_totals(portal) -> None:
     assert len(session.votes) == 1
     assert len(session.warnings) == 1
     assert "psk-2026-32-4001" in session.warnings[0]
+
+
+def test_session_of_24_july_2026_without_a_quorum_has_no_votes(portal) -> None:
+    # Its only entry has a usual title and ballots
+    ballots = _ballots(1, ["ZA", "NEHLASOVAL(A)"])
+    scraper, client = portal([_sitting(31, "2026-07-24", 0, id_sitting=183)], ballots)
+
+    session = scraper.fetch_session(client, scraper.discover_sessions(client)[0])
+
+    assert (session.votes, session.warnings) == ([], [])
