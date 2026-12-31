@@ -7,7 +7,12 @@ import pymupdf
 import pytest
 
 from municipal_tracker.registry import get_jurisdiction
-from municipal_tracker.scrapers.nitra import NitraScraper, find_excused, parse_nitra_term_page
+from municipal_tracker.scrapers.nitra import (
+    NITRA_OVERVIEW_PAGE,
+    NitraScraper,
+    find_excused,
+    parse_nitra_term_page,
+)
 
 SESSION_31 = "/31-zasadnutie-mestskeho-zastupitelstva-v-nitre-zvolane-na-29-5-2025-a-10-06-2025/"
 
@@ -66,6 +71,37 @@ def test_page_date_is_checked_against_every_voting_pdf(
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         session = scraper.fetch_session(client, stub)
     assert session.session_date == expected
+
+
+def discover(root, pages: dict[str, str]) -> list[tuple[str, str | None, str]]:
+    def respond(request: httpx.Request) -> httpx.Response:
+        links = pages.get(str(request.url))
+        return httpx.Response(404) if links is None else httpx.Response(200, text=links)
+
+    scraper = NitraScraper(get_jurisdiction("nitra"), root)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        stubs = scraper.discover_sessions(client)
+    return [(s.session_id, s.session_date, s.source_url) for s in stubs]
+
+
+def test_sessions_missing_on_the_term_page_are_found_once_in_the_overview(tmp_path) -> None:
+    # December 2026: the page of the term lacked session 2 and had the old address of session 1.
+    slug = "zasadnutie-mestskeho-zastupitelstva-v-nitre-zvolane-na"
+    first = f"https://nitra.sk/ustanovujuce-riadne-{slug}-19-11"
+    second = f"https://nitra.sk/2-riadne-{slug}-10-12-2026"
+    pages = {
+        NITRA_OVERVIEW_PAGE: f'<a href="{first}-2026/">1</a><a href="{second}/">2</a>',
+        "https://nitra.sk/mestske-zastupitelstvo-2026-2030/": f'<a href="{first}-2022/">1</a>',
+    }
+    assert discover(tmp_path, pages) == [
+        (f"ustanovujuce-riadne-{slug}-19-11-2022", "2026-11-19", f"{first}-2026/"),
+        (f"2-riadne-{slug}-10-12-2026", "2026-12-10", f"{second}/"),
+    ]
+
+
+def test_missing_overview_is_an_error(tmp_path) -> None:
+    with pytest.raises(httpx.HTTPStatusError):
+        discover(tmp_path, {"https://nitra.sk/mestske-zastupitelstvo-2026-2030/": ""})
 
 
 def excused(minutes: str) -> set[str]:

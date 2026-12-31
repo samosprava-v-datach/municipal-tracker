@@ -20,10 +20,19 @@ from .trnava import infer_municipal_term
 
 logger = logging.getLogger(__name__)
 
+# The city adds new sessions here; the pages of the terms are not always updated.
+NITRA_OVERVIEW_PAGE = "https://nitra.sk/mestske-zastupitelstvo/"
 NITRA_TERM_PAGES: list[str] = [
     "https://nitra.sk/mestske-zastupitelstvo-2026-2030/",
     "https://nitra.sk/mestske-zastupitelstvo-2022-2026-2/",
 ]
+# The city corrected the year in the address of a published session. The old address still
+# appears on the pages of the terms and redirects to the new one; the session keeps its ID.
+_RENAMED_PAGES: dict[str, str] = {
+    "ustanovujuce-riadne-zasadnutie-mestskeho-zastupitelstva-v-nitre-zvolane-na-19-11-2026": (
+        "ustanovujuce-riadne-zasadnutie-mestskeho-zastupitelstva-v-nitre-zvolane-na-19-11-2022"
+    ),
+}
 
 _DATE_DASH_RE = re.compile(r"(?<!\d)(\d{1,2})-(\d{1,2})-(\d{4})")
 _DATE_DOT_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})")
@@ -61,7 +70,7 @@ def parse_nitra_term_page(html_text: str) -> list[SessionStub]:
                 d, mo, y = (int(g) for g in m_dot.groups())
                 sdate = f"{y:04d}-{mo:02d}-{d:02d}"
 
-        sid = re.sub(r"[^a-zA-Z0-9_-]+", "-", path).strip("-")
+        sid = re.sub(r"[^a-zA-Z0-9_-]+", "-", _RENAMED_PAGES.get(path, path)).strip("-")
         stubs.append(
             SessionStub(
                 session_id=sid,
@@ -145,7 +154,7 @@ def add_excused(votes: list[RawVote], excused: list[str]) -> list[RawVote]:
 class NitraScraper(BaseScraper):
     """Scraper for Mestské zastupiteľstvo v Nitre (nitra.sk + voting PDFs)."""
 
-    parser_version = 5
+    parser_version = 6
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -174,9 +183,10 @@ class NitraScraper(BaseScraper):
 
     def discover_sessions(self, client: httpx.Client) -> list[SessionStub]:
         stubs_by_id: dict[str, SessionStub] = {}
-        for url in NITRA_TERM_PAGES:
+        # The overview goes first: its links are current where a page of a term has an old one.
+        for url in [NITRA_OVERVIEW_PAGE, *NITRA_TERM_PAGES]:
             resp = client.get(url)
-            if resp.status_code == 404:
+            if resp.status_code == 404 and url != NITRA_OVERVIEW_PAGE:
                 continue
             resp.raise_for_status()
             for stub in parse_nitra_term_page(resp.text):
